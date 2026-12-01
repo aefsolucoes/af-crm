@@ -920,14 +920,23 @@ export async function sendEmailFrom(params: {
   if (smtpBlockedHost && acc.smtpHost.toLowerCase() === smtpBlockedHost) {
     throw new Error(`O servidor do CRM está sem saída pro envio de e-mail (${acc.smtpHost}, portas 587/465 bloqueadas pela hospedagem) — o e-mail não foi enviado.`);
   }
-  try {
-    await smtpTransport({ host: acc.smtpHost, port: acc.smtpPort, user: acc.username, pass }).sendMail(mail);
-  } catch (err: any) {
-    console.warn(`[E-mail] Envio falhou (${acc.address} via ${acc.smtpHost}:${acc.smtpPort}):`, err?.code, err?.message);
-    if (err?.code === 'ETIMEDOUT' || err?.code === 'ECONNECTION' || /timeout/i.test(err?.message || '')) {
-      throw new Error(`O servidor do CRM não conseguiu conectar no envio de e-mail (${acc.smtpHost}:${acc.smtpPort}) — a porta de envio pode estar bloqueada pela hospedagem.`);
+  // O Titan às vezes derruba a conexão no meio do envio ("Unexpected socket close" — Fabio e Andreia 01/12, 09:22, encaminhando e-mail):
+  // tenta de novo pela outra porta (587 ↔ 465) antes de dar erro. Não duplica: o servidor só aceita o e-mail no fim do DATA, e aí não há erro.
+  const caiuConexao = (err: any) => ['ETIMEDOUT', 'ECONNECTION', 'ESOCKET', 'ETLS'].includes(err?.code) || /unexpected socket close|connection closed|timeout|ECONNRESET/i.test(err?.message || '');
+  const portas = [acc.smtpPort, ...([587, 465].filter((p) => p !== acc.smtpPort).slice(0, 1))];
+  for (let i = 0; i < portas.length; i++) {
+    try {
+      await smtpTransport({ host: acc.smtpHost, port: portas[i], user: acc.username, pass }).sendMail(mail);
+      if (i > 0) console.log(`[E-mail] Enviado na 2ª tentativa (${acc.address} via ${acc.smtpHost}:${portas[i]})`);
+      break;
+    } catch (err: any) {
+      console.warn(`[E-mail] Envio falhou (${acc.address} via ${acc.smtpHost}:${portas[i]}):`, err?.code, err?.message);
+      if (caiuConexao(err) && i < portas.length - 1) { await new Promise((r) => setTimeout(r, 1500)); continue; }
+      if (caiuConexao(err)) {
+        throw new Error(`O servidor de e-mail (${acc.smtpHost}) fechou a conexão e o e-mail não saiu — tente de novo em alguns minutos.`);
+      }
+      throw err;
     }
-    throw err;
   }
   if (params.draftId) removeDraft(acc, params.draftId).catch((err) => console.warn('[E-mail] Apagar rascunho enviado:', err?.message));
 
