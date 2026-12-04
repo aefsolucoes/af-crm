@@ -1055,6 +1055,11 @@ export async function runActionTool(p: { accountId: string; userId: string; toke
           ORDER BY l."updatedAt" DESC LIMIT 3`;
         if (dup.length) return { jaExiste: dup.map((d) => ({ leadId: d.id, nome: d.name, onde: `${d.funil || '?'} → ${d.etapa || '?'}`, status: d.status })), instrucao: 'Esse telefone já tem card. Diga qual (nome, funil → etapa) e pergunte se abre o existente (abrir_na_tela) ou cria outro mesmo assim (criar_card com criarMesmoAssim true). Não crie sem ela responder.' };
       }
+      // Sem telefone não há como achar duplicado pelo número: confere pelo nome do titular.
+      if (!tel && input?.criarMesmoAssim !== true) {
+        const mesmos = await prisma.lead.findMany({ where: { accountId, archived: false, isGroup: false, name: { contains: nome, mode: 'insensitive' } }, select: { id: true, name: true, status: true, pipeline: { select: { name: true } }, stage: { select: { name: true } } }, orderBy: { updatedAt: 'desc' }, take: 3 });
+        if (mesmos.length) return { jaExiste: mesmos.map((d) => ({ leadId: d.id, nome: d.name, onde: `${d.pipeline?.name || '?'} → ${d.stage?.name || '?'}`, status: d.status })), instrucao: 'Já tem card com esse nome. Diga qual (nome, funil → etapa) e pergunte se abre o existente (abrir_na_tela) ou cria outro mesmo assim (criar_card com criarMesmoAssim true). Não crie sem ela responder.' };
+      }
       const ids = idsDoChat(input?.arquivoIds);
       const arqs = ids.map((id) => uploadDoChat(accountId, userId, id));
       const p2 = input?.participante2 && typeof input.participante2 === 'object' ? input.participante2 : null;
