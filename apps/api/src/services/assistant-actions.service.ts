@@ -84,7 +84,8 @@ export const ACTION_TOOLS = [
   // ── chat por texto (Fabio 23/11: "abrir o chat para fazer as funções novamente, exemplo: colocar documentação, pedir para criar card, rodar crédito") ──
   { name: 'ler_arquivo_do_chat', description: 'Lê um ARQUIVO que a pessoa anexou AQUI no chat (PDF ou foto — o arquivoId vem na mensagem dela, em "[Arquivos anexados no chat: …]") e responde a pergunta lendo o arquivo de verdade (ex.: "nome, CPF, data de nascimento e estado civil", "que documento é esse?"). Só lê: não grava nada.', input_schema: { type: 'object', properties: { arquivoId: { type: 'string' }, pergunta: { type: 'string' } }, required: ['arquivoId', 'pergunta'] } },
   { name: 'anexar_documento', description: 'PREPARA (confirmação antes) colocar no card do cliente os arquivos que a pessoa anexou AQUI no chat: vão pra pasta do cliente no Drive e pra conversa do card pelo fluxo do CRM (o mesmo dos documentos que a equipe anexa no card) e entram na leitura/conferência de documentos. arquivoIds = os ids da mensagem "[Arquivos anexados no chat: …]" (todos, se a pessoa não escolher).', input_schema: { type: 'object', properties: { leadId: { type: 'string' }, arquivoIds: { type: 'array', items: { type: 'string' } } }, required: ['leadId', 'arquivoIds'] } },
-  { name: 'criar_card', description: 'PREPARA (confirmação antes) um CARD NOVO (lead), pela mesma rota do botão "+ Novo Lead". Obrigatórios: nome (do titular), telefone (com DDD) e funil ("Home Equity", "Habitação"/"Financiamento" ou o nome do funil). etapa opcional (padrão: Prospecção, ou a 1ª do funil). Se o telefone já tem card, a ferramenta devolve o card existente: pergunte à pessoa se cria mesmo assim (criarMesmoAssim true). arquivoIds = arquivos do chat pra já anexar no card novo. Nunca invente dado: o que não estiver no pedido ou no documento fica vazio.', input_schema: { type: 'object', properties: { nome: { type: 'string' }, telefone: { type: 'string' }, funil: { type: 'string' }, etapa: { type: 'string' }, cpf: { type: 'string' }, email: { type: 'string' }, nascimento: { type: 'string', description: 'DD/MM/AAAA' }, valorCredito: { type: 'number' }, valorImovel: { type: 'number' }, participante2: { type: 'object', properties: { nome: { type: 'string' }, cpf: { type: 'string' }, telefone: { type: 'string' }, nascimento: { type: 'string' } } }, arquivoIds: { type: 'array', items: { type: 'string' } }, criarMesmoAssim: { type: 'boolean' } }, required: ['nome', 'telefone', 'funil'] } },
+  { name: 'criar_card', description: 'PREPARA (confirmação antes) um CARD NOVO (lead), pela mesma rota do botão "+ Novo Lead". Obrigatórios: nome (do titular), telefone (com DDD) e funil ("Home Equity", "Habitação"/"Financiamento" ou o nome do funil). etapa opcional (padrão: Prospecção, ou a 1ª do funil). Se o telefone já tem card, a ferramenta devolve o card existente: pergunte à pessoa se cria mesmo assim (criarMesmoAssim true). arquivoIds = arquivos do chat pra já anexar no card novo. Nunca invente dado: o que não estiver no pedido ou no documento fica vazio.', input_schema: { type: 'object', properties: { nome: { type: 'string' }, telefone: { type: 'string' }, funil: { type: 'string' }, etapa: { type: 'string' }, cpf: { type: 'string' }, email: { type: 'string' }, nascimento: { type: 'string', description: 'DD/MM/AAAA' }, valorCredito: { type: 'number' }, valorImovel: { type: 'number' }, participante2: { type: 'object', properties: { nome: { type: 'string' }, cpf: { type: 'string' }, telefone: { type: 'string' }, nascimento: { type: 'string' } } }, arquivoIds: { type: 'array', items: { type: 'string' } }, criarMesmoAssim: { type: 'boolean' }, semTelefone: { type: 'boolean', description: 'true só quando a pessoa disse que não tem o telefone' }, linkOrigem: { type: 'string', description: 'o link (Drive/Adobe/Dropbox) de onde vieram os documentos, vira nota no card' } }, required: ['nome', 'funil'] } },
+  { name: 'abrir_link', description: 'Abre um LINK de compartilhamento que a pessoa colou no chat (pasta ou arquivo do Google Drive pela conexão Google do CRM; Adobe; Dropbox), baixa os PDFs/fotos (pastas: inclui subpastas) e devolve cada um com arquivoId, como se tivesse sido anexado no chat. Depois: ler_arquivo_do_chat pra tirar os dados, anexar_documento ou criar_card com esses arquivoIds. Só lê: não grava nada. Use SEMPRE que a mensagem tiver link do drive.google.com/docs.google.com/Adobe/Dropbox — nunca diga que não consegue abrir.', input_schema: { type: 'object', properties: { url: { type: 'string' } }, required: ['url'] } },
 ];
 export const ACTION_TOOL_NAMES = new Set(ACTION_TOOLS.map((t) => t.name));
 
@@ -927,11 +928,100 @@ export async function runActionTool(p: { accountId: string; userId: string; toke
       const naDoc = etapaConfere(l.stage?.name || '', (l.customFields || {}) as Record<string, any>);
       return pendente({ accountId, userId, tipo: 'anexar_documento', params: { leadId: l.id, leadName: l.name, ids }, descricao: `Colocar no card do ${l.name} ${arqs.length === 1 ? 'o arquivo' : `os ${arqs.length} arquivos`}: ${arqs.map((x) => `${x.nome} (${tamanhoLegivel(x.buffer.length)})`).join(', ')}.\nVão pra pasta do cliente no Drive e pra conversa do card${naDoc ? '. O card está na documentação: a conferência roda como se o cliente tivesse mandado (a IA pode responder o cliente e mover o card).' : ' e entram na conferência de documentos silenciosa (nada vai pro cliente e o card não sai do lugar).'}` }, p.fila);
     }
+    case 'abrir_link': {
+      // Fabio 04/12: "CRIA UM CARD PARA ESSE CLIENTE https://drive.google.com/drive/folders/…" — o Jarvis respondia que não abre link do Drive.
+      // Abre pela conexão Google do CRM (a mesma do "arquivo por link" da conversa) e guarda cada PDF/foto como arquivo do chat (arquivoId).
+      const url = String(input?.url || '').match(/https?:\/\/[^\s"'<>)\]]+/i)?.[0]?.replace(/[.,;!?]+$/, '') || '';
+      if (!url) return { erro: 'não achei o link na mensagem' };
+      type Baixado = { fileName: string; mimeType: string; data: Buffer; caminho?: string };
+      const baixados: Baixado[] = [];
+      const ignorados: string[] = [];
+      let pastaNome = '';
+      let cardsComEssaPasta: Array<{ leadId: string; nome: string; onde: string }> = [];
+      const MAX_ARQ = 25;
+      const aceita = (mime: string) => /^application\/pdf$|^image\//i.test(mime);
+      try {
+        const pastaId = /drive\.google\.com/i.test(url) ? url.match(/\/folders\/([\w-]{15,})/)?.[1] : undefined;
+        if (pastaId) {
+          const g = require('./google.service') as typeof import('./google.service');
+          const drive = await g.getDrive(accountId);
+          pastaNome = String((await drive.files.get({ fileId: pastaId, fields: 'name', supportsAllDrives: true })).data.name || '');
+          let soma = 0;
+          const varrer = async (id: string, caminho: string, nivel: number): Promise<void> => {
+            const r = await drive.files.list({ q: `'${id}' in parents and trashed = false`, fields: 'files(id,name,mimeType,size)', pageSize: 100, orderBy: 'folder,name', supportsAllDrives: true, includeItemsFromAllDrives: true });
+            for (const m of (r.data.files || []) as Array<{ id: string; name: string; mimeType: string; size?: string | null }>) {
+              const nomeVisto = caminho ? `${caminho}/${m.name}` : m.name;
+              if (m.mimeType === 'application/vnd.google-apps.folder') { if (nivel < 3) await varrer(m.id, nomeVisto, nivel + 1); else ignorados.push(`${nomeVisto}/ (subpasta funda demais)`); continue; }
+              if (baixados.length >= MAX_ARQ) { ignorados.push(`${nomeVisto} (passou de ${MAX_ARQ} arquivos)`); continue; }
+              const googleDoc = m.mimeType.startsWith('application/vnd.google-apps.');
+              const zip = /zip/i.test(m.mimeType) || /\.zip$/i.test(m.name);
+              if (!googleDoc && !zip && !aceita(m.mimeType)) { ignorados.push(`${nomeVisto} (tipo ${m.mimeType})`); continue; }
+              if (Number(m.size || 0) > (zip ? 100_000_000 : UPLOAD_MAX) || soma > 120_000_000) { ignorados.push(`${nomeVisto} (grande demais)`); continue; }
+              try {
+                if (googleDoc) {
+                  const r2 = await drive.files.export({ fileId: m.id, mimeType: 'application/pdf' }, { responseType: 'arraybuffer' });
+                  const data = Buffer.from(r2.data as ArrayBuffer); soma += data.length;
+                  baixados.push({ fileName: `${m.name}.pdf`, mimeType: 'application/pdf', data, caminho });
+                } else {
+                  const r2 = await drive.files.get({ fileId: m.id, alt: 'media', supportsAllDrives: true }, { responseType: 'arraybuffer' });
+                  const data = Buffer.from(r2.data as ArrayBuffer); soma += data.length;
+                  if (zip) {
+                    const { lerZip } = require('./zip-attachment.service') as typeof import('./zip-attachment.service');
+                    for await (const it of lerZip(data)) {
+                      if (it.tipo === 'ignorado') { ignorados.push(`${m.name} → ${it.nome} (${it.motivo})`); continue; }
+                      if (baixados.length >= MAX_ARQ) { ignorados.push(`${m.name} → ${it.fileName} (passou de ${MAX_ARQ} arquivos)`); continue; }
+                      baixados.push({ fileName: it.fileName, mimeType: it.mimeType, data: it.data, caminho: nomeVisto });
+                    }
+                  } else baixados.push({ fileName: m.name, mimeType: m.mimeType, data, caminho });
+                }
+              } catch (e: any) { ignorados.push(`${nomeVisto} (não baixou: ${String(e?.message || e).slice(0, 80)})`); }
+            }
+          };
+          await varrer(pastaId, '', 1);
+          // A pasta já está ligada a algum card? (link_pasta_drive com o id dela)
+          const ja = await prisma.$queryRaw<{ id: string; name: string; funil: string | null; etapa: string | null }[]>`
+            SELECT l.id, l.name, p.name AS funil, s.name AS etapa FROM "Lead" l LEFT JOIN "Stage" s ON s.id = l."stageId" LEFT JOIN "Pipeline" p ON p.id = l."pipelineId"
+            WHERE l."accountId" = ${accountId} AND l.archived = false AND COALESCE(l."customFields"->>'link_pasta_drive', '') LIKE ${'%' + pastaId + '%'} LIMIT 3`;
+          cardsComEssaPasta = ja.map((d) => ({ leadId: d.id, nome: d.name, onde: `${d.funil || '?'} → ${d.etapa || '?'}` }));
+        } else {
+          const { baixarArquivosDoLink } = require('./share-link.service') as typeof import('./share-link.service');
+          const r = await baixarArquivosDoLink(accountId, url);
+          for (const a of r.arquivos) {
+            if (!aceita(a.mimeType)) { ignorados.push(`${a.fileName} (tipo ${a.mimeType})`); continue; }
+            if (a.data.length > UPLOAD_MAX) { ignorados.push(`${a.fileName} (grande demais)`); continue; }
+            baixados.push(a);
+          }
+        }
+      } catch (e: any) {
+        const msg = String(e?.message || e);
+        const semAcesso = /not ?found|404|403|permission|insufficient/i.test(msg);
+        return { erro: semAcesso ? 'a conta Google do CRM não tem acesso a esse link — peça pra compartilhar com "qualquer pessoa com o link" (ou com o e-mail do Drive do CRM) e mandar de novo' : `não consegui abrir o link: ${msg.slice(0, 160)}` };
+      }
+      const { convertHeicIfNeeded } = require('./google.service') as typeof import('./google.service');
+      const arquivos: Array<{ arquivoId: string; nome: string; tamanho: string }> = [];
+      for (const b of baixados) {
+        let { data: buffer, mimeType } = b;
+        if (/hei[cf]/i.test(mimeType) || /\.hei[cf]$/i.test(b.fileName)) ({ buffer, mimeType } = await convertHeicIfNeeded(buffer, mimeType).catch(() => ({ buffer, mimeType })));
+        const nome = b.caminho ? `${b.caminho.replace(/\//g, ' - ')} - ${b.fileName}` : b.fileName;
+        const u = guardarUploadDoChat({ accountId, userId, nome, mimeType, buffer });
+        arquivos.push({ arquivoId: u.id, nome: u.nome, tamanho: tamanhoLegivel(u.tamanho) });
+      }
+      if (!arquivos.length) return { erro: `o link abriu, mas não tem PDF nem foto pra ler${ignorados.length ? ` (ficou de fora: ${ignorados.slice(0, 8).join('; ')})` : ''}` };
+      return {
+        ...(pastaNome ? { pasta: pastaNome } : {}), link: url, arquivos, ...(ignorados.length ? { ignorados: ignorados.slice(0, 15) } : {}),
+        ...(cardsComEssaPasta.length ? { cardsComEssaPasta } : {}),
+        instrucao: cardsComEssaPasta.length
+          ? 'Essa pasta já é a pasta de um card: diga qual e pergunte se é esse cliente antes de criar outro.'
+          : 'Os arquivos agora são arquivos do chat (arquivoId). Pra criar card: ler_arquivo_do_chat nos documentos de identificação (RG/CNH/certidão: nome completo, CPF, nascimento; e telefone/e-mail se aparecer em ficha/proposta) — o nome da pasta costuma ser o nome do cliente. Depois pergunte NUMA frase o funil (Home Equity ou Habitação) e o telefone se não achou; com a resposta chame criar_card com arquivoIds de TODOS os arquivos e linkOrigem = o link.',
+      };
+    }
     case 'criar_card': {
       const nome = String(input?.nome || '').replace(/\s+/g, ' ').trim();
       if (nome.length < 3) return { erro: 'preciso do nome do titular' };
+      // Telefone: o "+ Novo Lead" só exige o nome. Sem telefone (ex.: card feito da pasta de documentos — Fabio 04/12) o card nasce sem ele, mas só se a pessoa disse que não tem (semTelefone).
       const tel = telefoneDoCard(input?.telefone);
-      if (!tel) return { erro: `telefone inválido ("${input?.telefone || ''}") — preciso do DDD + número` };
+      if (!tel && String(input?.telefone || '').trim()) return { erro: `telefone inválido ("${input?.telefone || ''}") — preciso do DDD + número` };
+      if (!tel && input?.semTelefone !== true) return { erro: 'falta o telefone do cliente (com DDD). Pergunte; se a pessoa disser que não tem, chame de novo com semTelefone true.' };
       const f = norm(input?.funil || '');
       if (!f) return { erro: 'preciso do funil: Home Equity ou Habitação (ou o nome do funil)' };
       const pipes = await prisma.pipeline.findMany({ where: { accountId }, select: { id: true, name: true, department: { select: { name: true } }, stages: { orderBy: { order: 'asc' }, select: { id: true, name: true } } } });
@@ -953,8 +1043,8 @@ export async function runActionTool(p: { accountId: string; userId: string; toke
         etapa = achada;
       }
       if (!etapa) return { erro: `o funil "${pipe.name}" não tem etapa` };
-      const d8 = tel.replace(/\D/g, '').slice(-8);
-      if (input?.criarMesmoAssim !== true) {
+      const d8 = (tel || '').replace(/\D/g, '').slice(-8);
+      if (tel && input?.criarMesmoAssim !== true) {
         const dup = await prisma.$queryRaw<{ id: string; name: string; funil: string | null; etapa: string | null; status: string }[]>`
           SELECT l.id, l.name, p.name AS funil, s.name AS etapa, l.status FROM "Lead" l LEFT JOIN "Contact" c ON c.id = l."contactId" LEFT JOIN "Stage" s ON s.id = l."stageId" LEFT JOIN "Pipeline" p ON p.id = l."pipelineId"
           WHERE l."accountId" = ${accountId} AND l.archived = false AND l."isGroup" = false AND ${d8} IN (
@@ -973,13 +1063,14 @@ export async function runActionTool(p: { accountId: string; userId: string; toke
       const set = (k: string, v: unknown) => { const s = String(v ?? '').trim(); if (s) cf[k] = s; };
       const cpf = (v: unknown) => { const d = String(v || '').replace(/\D/g, ''); return d.length === 11 ? `${d.slice(0, 3)}.${d.slice(3, 6)}.${d.slice(6, 9)}-${d.slice(9)}` : String(v || '').trim(); };
       const reais = (v: unknown) => { const n = Number(v); return Number.isFinite(n) && n > 0 ? Math.round(n).toLocaleString('pt-BR') : ''; };
-      set('participante_1', nome); set('telefone_1', tel); set('cpf_1', cpf(input?.cpf)); set('email_1', input?.email); set('nascimento_1', input?.nascimento);
+      set('participante_1', nome); if (tel) set('telefone_1', tel); set('cpf_1', cpf(input?.cpf)); set('email_1', input?.email); set('nascimento_1', input?.nascimento);
       if (p2nome) { set('participante_2', p2nome); set('cpf_2', cpf(p2?.cpf)); set('telefone_2', telefoneDoCard(p2?.telefone) || p2?.telefone); set('nascimento_2', p2?.nascimento); }
       set('valor_credito', reais(input?.valorCredito)); set('valor_imovel', reais(input?.valorImovel));
       const credito = Number(input?.valorCredito);
       const body = { name: p2nome ? `${nome} / ${p2nome}` : nome, ...(Number.isFinite(credito) && credito > 0 ? { value: credito } : {}), pipelineId: pipe.id, stageId: etapa.id, userId, customFields: cf };
       const dados = Object.entries(cf).filter(([k]) => !['participante_1', 'telefone_1'].includes(k)).map(([k, v]) => `${k.replace(/_/g, ' ')}: ${v}`);
-      return pendente({ accountId, userId, tipo: 'criar_card', params: { body, ids, onde: `${pipe.name} → ${etapa.name}` }, descricao: `Criar o card "${body.name}" (${tel}) em ${rotulo(pipe)} → ${etapa.name}, com você como responsável.${dados.length ? `\nDados: ${dados.join(' · ')}` : ''}${arqs.length ? `\nE anexar: ${arqs.map((x) => x.nome).join(', ')} (pasta do Drive + conversa + conferência).` : ''}\nAs automações de lead novo rodam como no "+ Novo Lead".` }, p.fila);
+      const origem = String(input?.linkOrigem || '').trim().slice(0, 300);
+      return pendente({ accountId, userId, tipo: 'criar_card', params: { body, ids, onde: `${pipe.name} → ${etapa.name}`, origem }, descricao: `Criar o card "${body.name}" (${tel || 'sem telefone'}) em ${rotulo(pipe)} → ${etapa.name}, com você como responsável.${dados.length ? `\nDados: ${dados.join(' · ')}` : ''}${arqs.length ? `\nE anexar: ${arqs.map((x) => x.nome).join(', ')} (pasta do Drive + conversa + conferência).` : ''}\nAs automações de lead novo rodam como no "+ Novo Lead".` }, p.fila);
     }
     default: return { erro: `ferramenta desconhecida: ${p.name}` };
   }
@@ -1015,6 +1106,7 @@ export async function confirmPendingAction(p: { accountId: string; userId: strin
         try { const nomes = await anexarNoCard(p.token, a.accountId, a.userId, lead.id, x0.ids); extra = ` e ${nomes.length} arquivo(s) anexado(s)`; }
         catch (e: any) { extra = `, mas os arquivos não entraram (${String(e?.message || e).slice(0, 120)}) — peça "anexa no card" de novo`; }
       }
+      if (x0.origem) await callApi(p.token, 'POST', '/notes', { leadId: lead.id, content: `🔗 Card criado pelo Jarvis a partir do link: ${x0.origem}` }).catch(() => {});
       return { ok: true, resultado: `Card criado: ${lead.name} em ${x0.onde}${extra}.`, nav: { path: `/inbox?leadId=${lead.id}`, label: `Abrir o card do ${lead.name}` } };
     }
     case 'ligar': return { ok: true, resultado: `Discando pro ${x0.leadName}…`, call: { leadId: x0.leadId, leadName: x0.leadName } };

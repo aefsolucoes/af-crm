@@ -187,3 +187,11 @@ export async function textoDoEmail(messageId: string | null, conteudo: string): 
   const hrefs = (row?.htmlBody || '').match(/href\s*=\s*["']([^"']+)["']/gi)?.map((h) => h.replace(/^href\s*=\s*["']|["']$/gi, '').replace(/&amp;/g, '&')) || [];
   return [conteudo, row?.textBody || '', ...hrefs].join('\n');
 }
+
+/** Baixa os arquivos de UM link (Adobe, Google Drive arquivo/pasta, Dropbox) sem anexar em lugar nenhum — o Jarvis usa (Fabio 04/12: "cria um card pra esse cliente <link da pasta>"). */
+export async function baixarArquivosDoLink(accountId: string, url: string): Promise<{ servico: string; arquivos: Arquivo[] }> {
+  const link = shareLinksIn(url)[0];
+  if (!link) throw new Error('não é um link do Google Drive, Adobe ou Dropbox');
+  const arquivos = link.servico === 'Adobe' ? await adobe(link.url) : link.servico === 'Google Drive' ? await googleDrive(accountId, link.url) : await dropbox(link.url);
+  return { servico: link.servico, arquivos };
+}
