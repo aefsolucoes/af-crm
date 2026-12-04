@@ -71,7 +71,8 @@ export const ACTION_TOOLS = [
   { name: 'pedir_certidao', description: 'PREPARA o pedido da certidão de matrícula/ônus (inteiro teor) no RI Digital pela extensão, igual ao botão "Pedir certidão pelo ONR" do card; o PIX vai pro cliente (confirmação antes). Chame DIRETO com o leadId: a própria ferramenta acha a matrícula e a cidade/UF nos documentos (ou o endereço do imóvel). Só passe matricula/cidade/uf se a pessoa disser; cartorio só se ela disser (senão a extensão escolhe).', input_schema: { type: 'object', properties: { leadId: { type: 'string' }, matricula: { type: 'string' }, cidade: { type: 'string' }, uf: { type: 'string' }, cartorio: { type: 'string', description: 'como aparece no portal (ex.: "02º - BELÉM"); omita se não souber' }, porEndereco: { type: 'boolean', description: 'true quando a pessoa pede a certidão PELO ENDEREÇO (o CRM lê o endereço do imóvel nos documentos da conversa: matrícula, escritura, IPTU)' }, cep: { type: 'string', description: 'pedido pelo endereço lido num documento: CEP do imóvel' }, tipoLogradouro: { type: 'string' }, logradouro: { type: 'string', description: 'nome da rua/avenida sem o tipo' }, numero: { type: 'string' }, complemento: { type: 'string' }, bairro: { type: 'string' }, pixNoChat: { type: 'boolean', description: 'true quando a pessoa quer o PIX com ela (pra encaminhar ela mesma) em vez de ir direto ao cliente' } }, required: ['leadId'] } },
   { name: 'buscar_certidao', description: 'Manda a extensão do ONR ir AGORA ao RI Digital ver se a certidão do cliente saiu e, saindo, baixar e guardar na pasta do cliente no Drive (pasta IMOVEL). Use quando pedirem "baixa a certidão", "vê se a certidão saiu", "coloca a certidão na pasta". Só lê o portal: não paga nem cria pedido.', input_schema: { type: 'object', properties: { leadId: { type: 'string' } }, required: ['leadId'] } },
   { name: 'ver_extensoes', description: 'Situação de TODAS as extensões do Chrome (Inter, Creditas, Santander/Credimorar, Financiamento, Certidão ONR): ligada ou não, último sinal, o que está rodando agora e quantos pedidos na fila. Use quando perguntarem se as extensões estão funcionando, por que algo não andou, ou o que está rodando.', input_schema: { type: 'object', properties: {} } },
-  { name: 'rodar_financiamento', description: 'PREPARA a análise do FINANCIAMENTO HABITACIONAL (cria proposta nova; confirmação antes): Credimorar (Bradesco e Santander), o NOSSO portal do Inter e/ou o portal Itaú Imóveis (Itaú). bancos: lista com CREDIMORAR, INTER e/ou ITAU (padrão: os três). Usa os valores do card.', input_schema: { type: 'object', properties: { leadId: { type: 'string' }, bancos: { type: 'array', items: { type: 'string' } } }, required: ['leadId'] } },
+  { name: 'rodar_financiamento', description: 'PREPARA a análise do FINANCIAMENTO HABITACIONAL (cria proposta nova; confirmação antes): Credimorar (Bradesco e Santander), o NOSSO portal do Inter e/ou o portal Itaú Imóveis (Itaú). bancos: lista com CREDIMORAR, INTER e/ou ITAU (padrão: os três). Usa os valores do card; se faltar valor, a ferramenta devolve o que falta — pergunte à pessoa e chame de novo com eles (são gravados no card no Confirmar, como o botão "Ajustar"). CAIXA não é aqui: é rodar_caixa.', input_schema: { type: 'object', properties: { leadId: { type: 'string' }, bancos: { type: 'array', items: { type: 'string' } }, valorImovel: { type: 'number' }, valorFinanciado: { type: 'number' }, renda1: { type: 'number', description: 'renda bruta mensal do 1º' }, renda2: { type: 'number' }, prazoMeses: { type: 'number' } }, required: ['leadId'] } },
+  { name: 'rodar_caixa', description: 'CAIXA ECONÔMICA (Home Equity ou Financiamento) pela extensão Cadastro CAIXA, mesma fila dos botões do card, nesta ordem: consulta (do nome) → cadastro → analise (Avaliação de Risco, a análise de crédito). Sem passo, a ferramenta prepara o PRÓXIMO. passo "ver" só mostra o andamento. A analise só quando a pessoa pedir pra rodar o crédito na CAIXA (o Confirmar é a autorização dela). PREPARA (confirmação antes).', input_schema: { type: 'object', properties: { leadId: { type: 'string' }, passo: { type: 'string', enum: ['consulta', 'cadastro', 'analise', 'ver'] }, enviar: { type: 'boolean', description: 'analise: false = preenche e para antes de enviar (padrão: envia)' }, conferido: { type: 'boolean', description: 'true só se a pessoa disse que conferiu o cadastro no Caixa Aqui' }, denovo: { type: 'boolean', description: 'true só se a pessoa pediu pra rodar de novo' }, price: { type: 'boolean', description: 'true só se a pessoa pediu PRICE' } }, required: ['leadId'] } },
   { name: 'conferir_financiamento', description: 'Manda as extensões CONFERIREM (só ler) a situação do Financiamento do cliente nos bancos (Credimorar, Inter e Itaú). Não cria proposta.', input_schema: { type: 'object', properties: { leadId: { type: 'string' } }, required: ['leadId'] } },
   { name: 'marcar_pix_pago', description: 'PREPARA marcar o PIX da certidão do cliente como PAGO (confirmação antes) — use quando a pessoa disser que o cliente pagou. Depois disso a extensão do ONR passa a buscar a certidão emitida sozinha.', input_schema: { type: 'object', properties: { leadId: { type: 'string' } }, required: ['leadId'] } },
   { name: 'enviar_onus_pos_registro', description: 'PREPARA o envio da CERTIDÃO DE ÔNUS PÓS-REGISTRO (a da pasta IMOVEL do Drive) ao consultor do INTER, respondendo a conversa do processo, pra pagamento ao vendedor (confirmação antes). Acontece sozinho quando o card vai pra "Pagamento ao Vendedor"; use pra mandar de novo ou quando faltou algo.', input_schema: { type: 'object', properties: { leadId: { type: 'string' } }, required: ['leadId'] } },
@@ -767,12 +768,52 @@ export async function runActionTool(p: { accountId: string; userId: string; toke
     }
     case 'rodar_financiamento': {
       const l = await leadOf(accountId, input?.leadId);
-      const pedidos = (Array.isArray(input?.bancos) ? input.bancos : []).map((b: unknown) => String(b).toUpperCase());
+      const pedidos: string[] = (Array.isArray(input?.bancos) ? input.bancos : []).map((b: unknown) => String(b).toUpperCase());
+      // Banco que não é destas extensões (Fabio 04/12: "CAIXA" deixava a lista vazia e a rota rodava os TRÊS): recusa, nunca troca por outro.
+      const fora = pedidos.filter((b) => !/CREDIMORAR|BRADESCO|SANTANDER|INTER|ITAU|ITAÚ/.test(b));
+      if (fora.length) return { erro: `${fora.join(', ')} não roda por aqui`, instrucao: 'CAIXA → use rodar_caixa. BRB é feito à mão pela equipe. Não troque por outro banco sem a pessoa pedir.' };
       // Itaú tem extensão própria desde 03/11 (portal Itaú Imóveis): "Itaú" pedido vai pra ITAU_FH, não mais pro Credimorar (que fica com Bradesco e Santander).
       const banks = [...(pedidos.length === 0 || pedidos.some((b: string) => /CREDIMORAR|BRADESCO|SANTANDER/.test(b)) ? ['CREDIMORAR_FH'] : []), ...(pedidos.length === 0 || pedidos.some((b: string) => /INTER/.test(b)) ? ['INTER_FH'] : []), ...(pedidos.length === 0 || pedidos.some((b: string) => /ITAU|ITAÚ/.test(b)) ? ['ITAU_FH'] : [])];
-      const cf = (l.customFields || {}) as Record<string, any>;
       const quais = banks.map((b) => (b === 'INTER_FH' ? 'Inter (nosso portal)' : b === 'ITAU_FH' ? 'Itaú (portal Itaú Imóveis)' : 'Credimorar (Bradesco e Santander)')).join(' e ');
-      return pendente({ accountId, userId, tipo: 'rodar_financiamento', params: { leadId: l.id, banks }, descricao: `Rodar o Financiamento do ${l.name} no ${quais} — cria proposta nova. Valores do card: imóvel ${cf.valor_imovel || '?'}, crédito ${cf.valor_credito || '?'}, entrada ${cf.valor_entrada || '?'}.` }, p.fila);
+      const cf = (l.customFields || {}) as Record<string, any>;
+      const valores: Record<string, number> = {};
+      for (const [k, v] of [['valor_imovel', input?.valorImovel], ['valor_credito', input?.valorFinanciado], ['renda_1', input?.renda1], ['renda_2', input?.renda2], ['prazo', input?.prazoMeses]] as const) { const n = Number(v); if (Number.isFinite(n) && n > 0) valores[k] = n; }
+      if (valores.prazo && (valores.prazo < 60 || valores.prazo > 420)) return { erro: 'o prazo vai de 60 a 420 meses' };
+      const tem = (k: string) => !!valores[k] || !!String(cf[k] ?? '').trim();
+      const faltam = ([['valor_imovel', 'valor do imóvel'], ['valor_credito', 'valor a financiar'], ['renda_1', 'renda bruta mensal'], ['cpf_1', 'CPF'], ['nascimento_1', 'data de nascimento']] as const).filter(([k]) => !tem(k)).map(([, nome]) => nome);
+      if (faltam.length) return { faltam, instrucao: 'Pergunte numa mensagem só o que falta (antes, se der, leia nos documentos do card: documentos_do_cliente/ler_documento). Valores e renda: chame rodar_financiamento de novo com eles. CPF/nascimento: grave com preencher_formulario. Nunca invente.' };
+      const mostra = (k: string) => (valores[k] ? valores[k].toLocaleString('pt-BR') : String(cf[k] ?? '').trim() || '—');
+      return pendente({ accountId, userId, tipo: 'rodar_financiamento', params: { leadId: l.id, banks, valores }, descricao: `Rodar o Financiamento do ${l.name} no ${quais} — cria proposta nova.\nImóvel ${mostra('valor_imovel')} · financiar ${mostra('valor_credito')} · renda ${mostra('renda_1')}${tem('renda_2') ? ` + ${mostra('renda_2')}` : ''}${valores.prazo ? ` · ${valores.prazo} meses` : ''}.${Object.keys(valores).length ? ' Os valores informados são gravados no card.' : ''}` }, p.fila);
+    }
+    case 'rodar_caixa': {
+      const l = await leadOf(accountId, input?.leadId);
+      const e = (await callApi(p.token, 'GET', `/caixa-cadastro/${l.id}/card`)) as any;
+      const ps: any[] = Array.isArray(e?.participantes) ? e.participantes : [];
+      const av = e?.analise?.avaliacao;
+      // Mesma ordem dos botões do card (Fabio 17/11): consulta → cadastro → análise.
+      const consultou = !!e?.pedido || ps.some((x) => x.consultado || !!x.cadastro);
+      const cadastrou = ps.some((x) => !!x.cadastro) || !!av;
+      const andamento = { consulta: e?.pedido?.resultado || (consultou ? 'feita' : 'não pedida'), participantes: ps.map((x) => ({ nome: x.nome, consulta: x.consulta, cadastro: x.cadastro?.status || null })), analise: av?.status || null, resultado: e?.analise?.resultado || null };
+      const passo = String(input?.passo || (!consultou ? 'consulta' : !cadastrou ? 'cadastro' : 'analise'));
+      if (passo === 'ver') return { caixa: andamento };
+      if (e?.fechado) return { erro: e.fechado };
+      if (passo === 'consulta') {
+        if (!e?.podeConsultar) return { naoPrecisa: 'a consulta da CAIXA deste card já foi pedida', caixa: andamento };
+        return pendente({ accountId, userId, tipo: 'rodar_caixa', params: { leadId: l.id, passo, corpo: {} }, descricao: `Consultar o nome do ${l.name} na CAIXA (1º passo; depois vêm o cadastro e a análise). Sem restrição, o CRM avisa o cliente e pergunta do Habite-se; com restrição, orienta Serasa/SCPC.` }, p.fila);
+      }
+      if (!consultou) return { primeiro: 'consulta', instrucao: 'Antes vem a consulta do nome: chame rodar_caixa com passo "consulta".', caixa: andamento };
+      if (passo === 'cadastro') {
+        if (e?.cadastro?.trava) return { erro: e.cadastro.trava.msg, caixa: andamento };
+        return pendente({ accountId, userId, tipo: 'rodar_caixa', params: { leadId: l.id, passo, corpo: { analise: false, enviar: true } }, descricao: `Fazer o cadastro do ${l.name} na CAIXA (2º passo).${e?.temFicha ? '' : ' Sem ficha de cadastro: o CRM lê os documentos primeiro e manda pra fila sozinho.'} A análise de crédito NÃO roda junto.` }, p.fila);
+      }
+      if (!cadastrou) return { primeiro: 'cadastro', instrucao: 'Antes vem o cadastro: chame rodar_caixa com passo "cadastro".', caixa: andamento };
+      const an = e?.analise || {};
+      if (an.trava && an.trava.tipo !== 'cadastro') return { erro: an.trava.msg, caixa: andamento };
+      if (an.denovo && input?.denovo !== true) return { jaRodou: an.denovo, caixa: andamento, instrucao: 'A análise já rodou: diga o resultado e pergunte se roda de novo (denovo true só se a pessoa pedir).' };
+      if (an.precisaConferir && input?.conferido !== true) return { falta: 'conferência do cadastro', instrucao: 'Pergunte se a pessoa já conferiu o cadastro no Caixa Aqui; só com o sim chame de novo com conferido true.' };
+      const enviar = input?.enviar !== false;
+      const corpo = { enviar, conferido: input?.conferido === true, ...(an.denovo ? { denovo: true } : {}), ...(input?.price === true ? { price: true } : {}) };
+      return pendente({ accountId, userId, tipo: 'rodar_caixa', params: { leadId: l.id, passo: 'analise', corpo }, descricao: `Análise de crédito do ${l.name} na CAIXA (Avaliação de Risco${an.denovo ? ', DE NOVO' : ''}) — ${an.produto || ''}.\nImóvel ${an.valorImovel || '—'} · crédito ${an.valorCredito || '—'}${an.tomador ? ` · tomador ${an.tomador}` : ''}${an.incluir?.length ? ` · junto: ${an.incluir.join(', ')}` : ''}${input?.price === true ? ' · PRICE' : ''}.\n${enviar ? 'A extensão preenche e ENVIA à CAIXA.' : 'A extensão preenche e para antes de enviar.'}${an.aviso ? `\nATENÇÃO: ${an.aviso}` : ''}\nO Confirmar é a sua autorização pra este cliente.` }, p.fila);
     }
     case 'conferir_financiamento': {
       const l = await leadOf(accountId, input?.leadId);
@@ -1176,7 +1217,14 @@ export async function confirmPendingAction(p: { accountId: string; userId: strin
       if (!r.ok) throw new Error(`não enviei: ${r.motivo}`);
       return { ok: true, resultado: `Certidão (${r.anexo}) enviada a ${r.to}.` };
     }
-    case 'rodar_financiamento': await callApi(p.token, 'POST', '/credit-analysis/fh-request', { leadId: x0.leadId, kind: 'RUN', banks: x0.banks }); return { ok: true, resultado: 'Financiamento pedido; as extensões rodam em seguida e o resultado entra no card.' };
+    case 'rodar_caixa': {
+      const r = await callApi(p.token, 'POST', `/caixa-cadastro/${x0.leadId}/card/${x0.passo}`, x0.corpo);
+      return { ok: true, resultado: String(r?.mensagem || 'Pedido na fila da extensão da CAIXA.') };
+    }
+    case 'rodar_financiamento':
+      if (!x0.banks?.length) throw new Error('nenhum banco na lista');
+      if (x0.valores && Object.keys(x0.valores).length) await callApi(p.token, 'PUT', '/credit-analysis/fh-valores', { leadId: x0.leadId, valores: x0.valores });
+      await callApi(p.token, 'POST', '/credit-analysis/fh-request', { leadId: x0.leadId, kind: 'RUN', banks: x0.banks }); return { ok: true, resultado: 'Financiamento pedido; as extensões rodam em seguida e o resultado entra no card.' };
     case 'marcar_pix_pago': await callApi(p.token, 'POST', `/certidoes/${x0.id}/paid`, {}); return { ok: true, resultado: 'PIX marcado como pago; a extensão do ONR vai buscar a certidão.' };
     case 'confirmar_endereco_certidao': { await callApi(p.token, "POST", "/certidoes/confirmar-endereco", x0); return { ok: true, resultado: `Mensagem enviada. Quando o cliente confirmar, eu peço a certidão sozinho.` }; }
     case 'pedir_certidao_docs': await callApi(p.token, 'POST', '/certidoes/from-docs', { leadId: x0.leadId, sendPix: x0.sendPix !== false, porEndereco: x0.porEndereco === true }); return { ok: true, resultado: x0.sendPix === false ? 'Certidão pedida; quando o PIX sair (alguns minutos) você recebe um aviso — é só me pedir o PIX que eu mostro pra copiar.' : 'Certidão pedida; a extensão do ONR faz o pedido e o PIX vai pro cliente.' };
