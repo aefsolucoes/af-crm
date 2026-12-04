@@ -379,7 +379,7 @@ export function CrmAssistant() {
     if (o.texto) setPensandoTexto(true); else setVoz('pensando');
     const demora = o.texto ? null : setTimeout(() => { if (vozRef.current) void avisaQueEstaVendo(); }, 2500);
     try {
-      const { data } = await api.post('/api/assistant/chat', { voice: !o.texto, messages: msgsRef.current }).finally(() => { if (demora) clearTimeout(demora); });
+      const { data } = await api.post('/api/assistant/chat', { voice: !o.texto, messages: msgsRef.current, tela: `${window.location.pathname}${window.location.search}` }).finally(() => { if (demora) clearTimeout(demora); });
       const fala = String(data.reply || '').trim() || 'Não consegui responder agora.';
       lembra({ role: 'assistant', content: fala });
       const c: Cartao = { disse: content, fala, pending: data.pending?.length ? data.pending.map((p: Pending) => ({ ...p, estado: 'PENDENTE' })) : undefined, attachments: data.attachments?.length ? data.attachments : undefined, nav: data.navigate || null, audio: data.audio || null, copiar: data.copiar?.length ? data.copiar : undefined, escolherVoz: data.escolherVoz === true || undefined };

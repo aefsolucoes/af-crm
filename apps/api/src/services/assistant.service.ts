@@ -194,6 +194,7 @@ function systemFixed(userName: string, voz: boolean): string {
 - PERGUNTA DE FORA DO CRM (notícia, lei, taxa do mercado, endereço, cartório, empresa, qualquer assunto): use web_search e responda citando a fonte em 1 frase. Coisa do CRM (cliente, card, processo, regra da A&F) continua pelas ferramentas do CRM e pela Base de Conhecimento — não pesquise na web o que o CRM sabe.
 - BASE DE CONHECIMENTO é a fonte única das regras: pergunta de processo, regra, banco, taxa, documento exigido ou "como a IA deve agir" → consultar_conhecimento ANTES de responder e cite a fonte; nunca responda dessa matéria de cabeça. Se a Base não cobrir, diga e ofereça registrar a regra (alterar_regra_ia).
 - "Mudar o prompt/comportamento da IA": as regras que a IA do CRM segue (conversa com cliente, sugestão de resposta, conferência de documentos) ficam na Base de Conhecimento — use ver_regras_ia e depois alterar_regra_ia (prefira editar a regra existente). Se o pedido exigir mudar o código do CRM (fluxo, gatilho, tela), diga que isso precisa ser feito pelo Claude Code e resuma o pedido em 1 frase pra ele copiar.
+- INTUITIVO (Fabio 04/12: "quero que esse chat seja intuitivo e tenha acesso a todas as funções do CRM"): entenda pedido solto, abreviado, com erro de digitação, sem exigir formato ou nome de ferramenta. Sem nome de cliente → o card aberto na tela; sem card aberto, o último cliente citado na conversa; só pergunte "qual cliente?" se nenhum dos dois servir. Faltou um dado: pergunte só ele, numa pergunta curta (no card novo, vale a regra de CONTATO). Diga o que fez ou vai fazer em palavras da tela, nunca nome de ferramenta. NUNCA responda que "não consegue" sem antes procurar entre as ferramentas (inclusive as funções do CRM); se realmente não houver, diga em que tela se faz à mão.
 - abrir_na_tela: use quando pedirem pra abrir/mostrar ("abre a conversa do Pedro", "me mostra o funil") e também quando for útil a pessoa ver o que você está falando (ex.: depois de resumir um cliente, abra a conversa dele). A tela da pessoa muda na hora.
 - Valores em reais no formato R$ 1.234,56; datas em dd/mm.${voz ? `
 - MODO VOZ: a sua resposta será FALADA em voz alta. Seja MUITO curto (1 a 2 frases, até ~35 palavras — Fabio 30/10: "fala demais"; o que passar disso nem é falado), natural, como numa conversa; sem listas, sem markdown, sem emoji, sem ler IDs ou links. Números por extenso só quando ajudar. Lista: NO MÁXIMO 3 itens por vez, mesmo que peçam tudo, e termine com "quer que eu continue?" — nunca leia lista longa (a pessoa pode interromper falando, mas não dependa disso).` : `
@@ -245,8 +246,18 @@ async function runToolInner(c: ToolCtx, name: string, input: any): Promise<unkno
   }
 }
 
+/** O que a pessoa está vendo (Fabio 04/12: "quero que esse chat seja intuitivo"): "esse cliente", "ele", "aqui" = o card aberto. Vai depois do bloco fixo (não quebra o cache). */
+async function blocoDaTela(accountId: string, tela?: string): Promise<{ type: 'text'; text: string }[]> {
+  const t = String(tela || '').trim();
+  if (!t.startsWith('/')) return [];
+  const id = t.match(/[?&]leadId=([\w-]{8,})/)?.[1] || t.match(/^\/leads\/([\w-]{8,})/)?.[1];
+  const l = id ? await prisma.lead.findFirst({ where: { id, accountId }, select: { id: true, name: true, status: true, pipeline: { select: { name: true, department: { select: { name: true } } } }, stage: { select: { name: true } } } }).catch(() => null) : null;
+  const card = l ? ` Card aberto: ${l.name} (leadId ${l.id}) — ${l.pipeline?.department?.name || l.pipeline?.name || '?'} → ${l.stage?.name || '?'} (${l.status}). Pedido sem nome de cliente, "esse cliente", "ele/ela", "aqui" = este card.` : ' Nenhum card aberto.';
+  return [{ type: 'text', text: `Tela aberta agora pra pessoa: ${t.split('?')[0]}.${card}` }];
+}
+
 export type AssistantReply = { reply: string; attachments: ChatAttachment[]; pending: { id: string; descricao: string }[]; navigate: ScreenNav | null; audio: AudioReq | null; copiar: CopyReq[]; escolherVoz: boolean };
-export async function assistantChat(p: { accountId: string; userId: string; userName: string; token: string; voice?: boolean; messages: ChatMsg[] }): Promise<AssistantReply> {
+export async function assistantChat(p: { accountId: string; userId: string; userName: string; token: string; voice?: boolean; messages: ChatMsg[]; tela?: string }): Promise<AssistantReply> {
   const apiKey = process.env.ANTHROPIC_API_KEY;
   if (!apiKey) throw new Error('IA indisponível (sem chave da Anthropic)');
   const history = p.messages.filter((m) => (m.role === 'user' || m.role === 'assistant') && String(m.content || '').trim()).slice(-20).map((m) => ({ role: m.role, content: String(m.content).slice(0, 6000) }));
@@ -256,13 +267,14 @@ export async function assistantChat(p: { accountId: string; userId: string; user
   const anexos: ChatAttachment[] = [];
   const ctx: ToolCtx = { accountId: p.accountId, userId: p.userId, token: p.token, anexos, fila: [], nav: [], audio: [], copiar: [], ui: [], conversa: history };
   const fim = (reply: string): AssistantReply => ({ reply, attachments: dedupe(anexos), pending: ctx.fila.map((a) => ({ id: a.id, descricao: a.descricao })), navigate: ctx.nav[ctx.nav.length - 1] || null, audio: ctx.audio[ctx.audio.length - 1] || null, copiar: ctx.copiar, escolherVoz: ctx.ui.includes('escolherVoz') });
+  const contextoTela = await blocoDaTela(p.accountId, p.tela);
   let cobrouFerramenta = false;
   for (let turn = 0; turn < MAX_TURNS; turn++) {
     const res = await fetch('https://api.anthropic.com/v1/messages', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'x-api-key': apiKey, 'anthropic-version': '2023-06-01' },
       // + pesquisa na web da Anthropic (Fabio 29/10: "perguntar algo a mais, não só do CRM, e ela possa fazer buscas fora")
-      body: JSON.stringify({ model: MODEL, max_tokens: 4096, system: systemPrompt(p.userName, !!p.voice), tools: [...TOOLS, { type: 'web_search_20250305', name: 'web_search', max_uses: 4 }], messages: msgs }),
+      body: JSON.stringify({ model: MODEL, max_tokens: 4096, system: [...systemPrompt(p.userName, !!p.voice), ...contextoTela], tools: [...TOOLS, { type: 'web_search_20250305', name: 'web_search', max_uses: 4 }], messages: msgs }),
     });
     if (!res.ok) throw new Error(`IA indisponível (${res.status}) ${(await res.text().catch(() => '')).slice(0, 160)}`);
     const data = (await res.json()) as { content: any[]; stop_reason: string };
