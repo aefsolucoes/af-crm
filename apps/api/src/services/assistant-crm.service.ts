@@ -106,27 +106,61 @@ export async function montarPedido(p: { accountId: string; userId: string; input
   }
   for (const [k, v] of Object.entries(corpo)) {
     if (['leadId', 'toLeadId', 'sourceId', 'leadIds', 'userId', 'pipelineId', 'departmentId', 'stageId', 'stageIds'].includes(k) && v) { const erro = await nomear(k, v); if (erro) return { erro }; }
-    else linhas.push(`${k}: ${curto(v)}`);
+    else linhas.push(`${ROTULO[k] || k}: ${typeof v === 'boolean' ? (v ? 'sim' : 'não') : curto(v)}`);
   }
   return { f, url: `${caminho}${qs.toString() ? `?${qs}` : ''}`, corpo: f.m === 'GET' ? undefined : corpo, linhas };
 }
-const ROTULO: Record<string, string> = { leadId: 'Cliente', toLeadId: 'Para o card', sourceId: 'Card que será unido', leadIds: 'Clientes', userId: 'Pessoa', pipelineId: 'Funil', stageId: 'Etapa', stageIds: 'Etapas', departmentId: 'Setor', id: 'Item', msgId: 'E-mail', accountEmailId: 'Caixa', messageId: 'Mensagem', attachmentId: 'Arquivo', contactId: 'Contato' };
+const ROTULO: Record<string, string> = { leadId: 'Cliente', toLeadId: 'Para o card', sourceId: 'Card que será unido', leadIds: 'Clientes', userId: 'Pessoa', pipelineId: 'Funil', stageId: 'Etapa', stageIds: 'Etapas', departmentId: 'Setor', id: 'Item', msgId: 'E-mail', accountEmailId: 'Caixa', messageId: 'Mensagem', attachmentId: 'Arquivo', contactId: 'Contato',
+  active: 'Ligar', paused: 'Pausar', archived: 'Arquivar', starred: 'Favoritar', pinned: 'Fixar', done: 'Concluída', content: 'Texto', title: 'Título', dueAt: 'Quando', name: 'Nome', value: 'Valor', amount: 'Valor', status: 'Status', date: 'Data', description: 'Descrição', phone: 'Telefone', email: 'E-mail', bank: 'Banco', banco: 'Banco', answer: 'Resposta', previewText: 'Mensagem' };
 
 /** Texto do cartão Confirmar: o que a rota faz + em quem + com quais valores (montado no servidor, não pelo modelo). */
 export const descreverPedido = (x: Pedido) => `${x.f.desc.charAt(0).toUpperCase()}${x.f.desc.slice(1)}.${x.linhas.length ? `\n${x.linhas.join('\n')}` : ''}${x.f.aviso ? `\nATENÇÃO: ${x.f.aviso}` : ''}`;
 
 const SEGREDO = /token|secret|passwo?rd|senha|api_?key|base64|p256dh|^auth$|credential/i;
 /** Resposta da rota enxuta pro modelo: sem segredos nem binários, listas e textos cortados. */
-export function enxugar(v: unknown, nivel = 0): unknown {
-  if (v === null || typeof v !== 'object') return typeof v === 'string' && v.length > 700 ? `${v.slice(0, 700)}…` : v;
+export function enxugar(v: unknown, nivel = 0, maxItens = 150): unknown {
+  if (v === null || typeof v !== 'object') return typeof v === 'string' && v.length > (maxItens > 40 ? 300 : 120) ? `${v.slice(0, maxItens > 40 ? 300 : 120)}…` : v;
   if (nivel > 5) return '…';
-  if (Array.isArray(v)) return v.length > 40 ? [...v.slice(0, 40).map((x) => enxugar(x, nivel + 1)), `(+${v.length - 40} itens — filtre a consulta)`] : v.map((x) => enxugar(x, nivel + 1));
-  if (typeof (v as any).type === 'string' && (v as any).type === 'Buffer') return '(arquivo)';
+  if (Array.isArray(v)) {
+    const itens = v.slice(0, maxItens).map((x) => enxugar(x, nivel + 1, maxItens));
+    return v.length > maxItens ? [...itens, `(+${v.length - maxItens} itens não mostrados)`] : itens;
+  }
+  if ((v as any).type === 'Buffer') return '(arquivo)';
   const out: Record<string, unknown> = {};
-  for (const [k, x] of Object.entries(v as Record<string, unknown>)) if (!SEGREDO.test(k)) out[k] = enxugar(x, nivel + 1);
+  for (const [k, x] of Object.entries(v as Record<string, unknown>)) if (!SEGREDO.test(k)) out[k] = enxugar(x, nivel + 1, maxItens);
   return out;
 }
+
+/** Contas feitas sobre a lista INTEIRA (antes de cortar), pro modelo não somar no olho: quantidade, somas e somas por status. */
+export function totais(v: unknown): Record<string, unknown> | null {
+  const listas: [string, unknown[]][] = Array.isArray(v) ? [['lista', v]] : v && typeof v === 'object' ? Object.entries(v as Record<string, unknown>).filter((e): e is [string, unknown[]] => Array.isArray(e[1])) : [];
+  const out: Record<string, unknown> = {};
+  for (const [nome, l] of listas) {
+    if (l.length < 6) continue;
+    const soma: Record<string, number> = {};
+    const porStatus: Record<string, Record<string, number>> = {};
+    for (const it of l as any[]) {
+      if (!it || typeof it !== 'object') continue;
+      const st = typeof it.status === 'string' ? it.status : typeof it.type === 'string' ? it.type : '';
+      const g = st ? (porStatus[st] ||= { itens: 0 }) : null;
+      if (g) g.itens++;
+      for (const [k, x] of Object.entries(it)) {
+        if (!/amount|value|valor|total|cents/i.test(k) || typeof x !== 'number' || !Number.isFinite(x)) continue;
+        soma[k] = Math.round(((soma[k] || 0) + x) * 100) / 100;
+        if (g) g[k] = Math.round(((g[k] || 0) + x) * 100) / 100;
+      }
+    }
+    out[nome] = { itens: l.length, ...(Object.keys(soma).length ? { soma } : {}), ...(Object.keys(porStatus).length ? { porStatus } : {}) };
+  }
+  return Object.keys(out).length ? out : null;
+}
+
+const LIMITE = 28000;
 export function resposta(v: unknown): unknown {
-  const t = JSON.stringify(enxugar(v) ?? null);
-  return t.length > 16000 ? { parcial: true, dados: `${t.slice(0, 16000)}…`, aviso: 'resposta grande, cortada — filtre por cliente/período' } : JSON.parse(t);
+  const tot = totais(v);
+  let t = JSON.stringify(enxugar(v) ?? null);
+  if (t.length > LIMITE) t = JSON.stringify(enxugar(v, 0, 40));
+  const dados = t.length > LIMITE ? `${t.slice(0, LIMITE)}…` : JSON.parse(t);
+  if (!tot && t.length <= LIMITE) return dados;
+  return { ...(tot ? { totais: tot } : {}), dados, ...(t.length > LIMITE ? { aviso: 'resposta grande, cortada: os totais valem pra lista inteira; pra detalhe, filtre por cliente/período' } : {}) };
 }

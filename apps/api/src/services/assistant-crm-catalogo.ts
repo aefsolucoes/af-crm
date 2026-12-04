@@ -35,7 +35,7 @@ export const FUNCOES: Funcao[] = [
   { id: 'card_reverter', m: 'POST', path: '/leads/:leadId/changes/:changeId/revert', desc: 'desfazer alteração do card' },
   { id: 'card_editar', m: 'PUT', path: '/leads/:leadId', corpo: ['name', 'value', 'userId', 'status', 'lostReason'], desc: 'nome do card, valor, responsável (userId), status OPEN/WON/LOST' },
   { id: 'card_telefone', m: 'PATCH', path: '/leads/:leadId/phone', corpo: ['phone'], desc: 'trocar telefone do card' },
-  { id: 'card_ia', m: 'PATCH', path: '/leads/:leadId/ai-auto-reply', corpo: ['active'], desc: 'ligar/desligar a IA do card (active true/false)', aviso: 'Com a IA ligada ela responde o cliente sozinha.' },
+  { id: 'card_ia', m: 'PATCH', path: '/leads/:leadId/ai-auto-reply', corpo: ['active'], desc: 'ligar ou desligar a IA do card', aviso: 'Com a IA ligada ela responde o cliente sozinha.' },
   { id: 'card_arquivar', m: 'PATCH', path: '/leads/:leadId/archive', corpo: ['archived'], desc: 'arquivar/desarquivar' },
   { id: 'card_estrela', m: 'PATCH', path: '/leads/:leadId/star', corpo: ['starred'], desc: 'favoritar' },
   { id: 'card_venda_futura_data', m: 'PUT', path: '/leads/:leadId/venda-futura', corpo: ['date'], desc: 'data da retomada de Venda Futura (AAAA-MM-DD ou null)' },
