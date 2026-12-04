@@ -89,6 +89,7 @@ export const ACTION_TOOLS = [
   { name: 'anexar_documento', description: 'PREPARA (confirmação antes) colocar no card do cliente os arquivos que a pessoa anexou AQUI no chat: vão pra pasta do cliente no Drive e pra conversa do card pelo fluxo do CRM (o mesmo dos documentos que a equipe anexa no card) e entram na leitura/conferência de documentos. arquivoIds = os ids da mensagem "[Arquivos anexados no chat: …]" (todos, se a pessoa não escolher).', input_schema: { type: 'object', properties: { leadId: { type: 'string' }, arquivoIds: { type: 'array', items: { type: 'string' } } }, required: ['leadId', 'arquivoIds'] } },
   { name: 'criar_card', description: 'PREPARA (confirmação antes) um CARD NOVO (lead), pela mesma rota do botão "+ Novo Lead". Antes de chamar, SEMPRE pergunte à pessoa o telefone e o e-mail do cliente (mesmo que estejam nos documentos: mostre e peça pra confirmar ou corrigir) e o funil. Obrigatórios: nome (do titular), telefone (com DDD), e-mail e funil ("Home Equity", "Habitação"/"Financiamento" ou o nome do funil). etapa opcional (padrão: Prospecção, ou a 1ª do funil). Se o telefone já tem card, a ferramenta devolve o card existente: pergunte à pessoa se cria mesmo assim (criarMesmoAssim true). arquivoIds = arquivos do chat pra já anexar no card novo. Nunca invente dado: o que não estiver no pedido ou no documento fica vazio.', input_schema: { type: 'object', properties: { nome: { type: 'string' }, telefone: { type: 'string' }, funil: { type: 'string' }, etapa: { type: 'string' }, cpf: { type: 'string' }, email: { type: 'string' }, nascimento: { type: 'string', description: 'DD/MM/AAAA' }, valorCredito: { type: 'number' }, valorImovel: { type: 'number' }, participante2: { type: 'object', properties: { nome: { type: 'string' }, cpf: { type: 'string' }, telefone: { type: 'string' }, nascimento: { type: 'string' } } }, arquivoIds: { type: 'array', items: { type: 'string' } }, criarMesmoAssim: { type: 'boolean' }, semTelefone: { type: 'boolean', description: 'true só quando a pessoa disse que não tem o telefone' }, semEmail: { type: 'boolean', description: 'true só quando a pessoa disse que não tem o e-mail' }, linkOrigem: { type: 'string', description: 'o link (Drive/Adobe/Dropbox) de onde vieram os documentos, vira nota no card' } }, required: ['nome', 'funil'] } },
   { name: 'abrir_link', description: 'Abre um LINK de compartilhamento que a pessoa colou no chat (pasta ou arquivo do Google Drive pela conexão Google do CRM; Adobe; Dropbox), baixa os PDFs/fotos (pastas: inclui subpastas) e devolve cada um com arquivoId, como se tivesse sido anexado no chat. Depois: ler_arquivo_do_chat pra tirar os dados, anexar_documento ou criar_card com esses arquivoIds. Só lê: não grava nada. Use SEMPRE que a mensagem tiver link do drive.google.com/docs.google.com/Adobe/Dropbox — nunca diga que não consegue abrir.', input_schema: { type: 'object', properties: { url: { type: 'string' } }, required: ['url'] } },
+  { name: 'enviar_arquivo', description: 'PREPARA (confirmação antes) o envio de ARQUIVO(S) pro cliente pelo WhatsApp: os do chat (arquivoId, anexados aqui ou vindos de abrir_link — inclusive a pasta do Drive do card). Só com a janela de 24 h aberta.', input_schema: { type: 'object', properties: { leadId: { type: 'string' }, arquivoIds: { type: 'array', items: { type: 'string' } }, legenda: { type: 'string' } }, required: ['leadId', 'arquivoIds'] } },
   ...CRM_TOOLS,
 ];
 export const ACTION_TOOL_NAMES = new Set(ACTION_TOOLS.map((t) => t.name));
@@ -694,6 +695,15 @@ export async function runActionTool(p: { accountId: string; userId: string; toke
       p.audio?.push({ leadId: l.id, leadName: l.name });
       return { ok: true, aviso: `Gravador aberto no balão pro ${l.name}: a pessoa grava, ouve e clica em Enviar. Diga isso em 1 frase.` };
     }
+    case 'enviar_arquivo': {
+      const l = await leadOf(accountId, input?.leadId);
+      const ids = idsDoChat(input?.arquivoIds);
+      if (!ids.length) return { erro: 'nenhum arquivo: peça pra pessoa anexar no chat ou use abrir_link na pasta do Drive' };
+      const arqs = ids.map((id) => uploadDoChat(accountId, userId, id));
+      if (!(await janelaAberta(l.id))) return { erro: `a janela de 24 h do ${l.name} está fechada: o WhatsApp não deixa mandar arquivo agora. Dá pra mandar uma mensagem (vai o template) e o arquivo quando ele responder.` };
+      const legenda = String(input?.legenda || '').trim().slice(0, 1000);
+      return pendente({ accountId, userId, tipo: 'enviar_arquivo', params: { leadId: l.id, leadName: l.name, ids, legenda }, descricao: `Mandar pro ${l.name} pelo WhatsApp: ${arqs.map((x) => `${x.nome} (${tamanhoLegivel(x.buffer.length)})`).join(', ')}.${legenda ? `\nLegenda: "${legenda}"` : ''}\nATENÇÃO: Vai pro cliente.` }, p.fila);
+    }
     case 'enviar_mensagem': {
       const l = await leadOf(accountId, input?.leadId);
       const texto = String(input?.texto || '').trim();
@@ -1250,6 +1260,11 @@ export async function confirmPendingAction(p: { accountId: string; userId: strin
     case 'confirmar_endereco_certidao': { await callApi(p.token, "POST", "/certidoes/confirmar-endereco", x0); return { ok: true, resultado: `Mensagem enviada. Quando o cliente confirmar, eu peço a certidão sozinho.` }; }
     case 'pedir_certidao_docs': await callApi(p.token, 'POST', '/certidoes/from-docs', { leadId: x0.leadId, sendPix: x0.sendPix !== false, porEndereco: x0.porEndereco === true }); return { ok: true, resultado: x0.sendPix === false ? 'Certidão pedida; quando o PIX sair (alguns minutos) você recebe um aviso — é só me pedir o PIX que eu mostro pra copiar.' : 'Certidão pedida; a extensão do ONR faz o pedido e o PIX vai pro cliente.' };
     case 'pedir_certidao': await callApi(p.token, 'POST', '/certidoes', x); return { ok: true, resultado: x.sendPix === false ? 'Certidão pedida; quando o PIX sair (alguns minutos) você recebe um aviso — é só me pedir o PIX que eu mostro pra copiar.' : 'Certidão pedida; a extensão do ONR faz o pedido e o PIX vai pro cliente.' };
+    case 'enviar_arquivo': {
+      const arqs = (x0.ids as string[]).map((id) => uploadDoChat(a.accountId, a.userId, id));
+      for (const [i, u] of arqs.entries()) await callApi(p.token, 'POST', '/messages/send-media', { leadId: x0.leadId, fileName: u.nome, mimeType: u.mimeType, dataBase64: u.buffer.toString('base64'), ...(i === 0 && x0.legenda ? { caption: x0.legenda } : {}) });
+      return { ok: true, resultado: `${arqs.length} arquivo(s) enviado(s) pro ${x0.leadName} — confira o status na conversa.`, nav: { path: `/inbox?leadId=${x0.leadId}`, label: `Conversa do ${x0.leadName}` } };
+    }
     case 'acao_crm': {
       const r = await callApi(p.token, x0.m, x0.url, x0.m === 'DELETE' ? undefined : x0.corpo);
       if (r?.ok === false) throw new Error(String(r.error || r.erro || r.message || 'o CRM recusou').slice(0, 240));
