@@ -1,5 +1,6 @@
 import crypto from 'crypto';
 import { prisma } from '../lib/prisma';
+import { confirmado, dispensado, Fala } from './contato-confirmado';
 
 /**
  * AÇÕES DO ASSISTENTE ("Jarvis", Fabio 29/10: "todas, pode confirmar antes, no botão flutuante"; "preciso que ele entre na conversa também na tela, abra as coisas").
@@ -85,7 +86,7 @@ export const ACTION_TOOLS = [
   // ── chat por texto (Fabio 23/11: "abrir o chat para fazer as funções novamente, exemplo: colocar documentação, pedir para criar card, rodar crédito") ──
   { name: 'ler_arquivo_do_chat', description: 'Lê um ARQUIVO que a pessoa anexou AQUI no chat (PDF ou foto — o arquivoId vem na mensagem dela, em "[Arquivos anexados no chat: …]") e responde a pergunta lendo o arquivo de verdade (ex.: "nome, CPF, data de nascimento e estado civil", "que documento é esse?"). Só lê: não grava nada.', input_schema: { type: 'object', properties: { arquivoId: { type: 'string' }, pergunta: { type: 'string' } }, required: ['arquivoId', 'pergunta'] } },
   { name: 'anexar_documento', description: 'PREPARA (confirmação antes) colocar no card do cliente os arquivos que a pessoa anexou AQUI no chat: vão pra pasta do cliente no Drive e pra conversa do card pelo fluxo do CRM (o mesmo dos documentos que a equipe anexa no card) e entram na leitura/conferência de documentos. arquivoIds = os ids da mensagem "[Arquivos anexados no chat: …]" (todos, se a pessoa não escolher).', input_schema: { type: 'object', properties: { leadId: { type: 'string' }, arquivoIds: { type: 'array', items: { type: 'string' } } }, required: ['leadId', 'arquivoIds'] } },
-  { name: 'criar_card', description: 'PREPARA (confirmação antes) um CARD NOVO (lead), pela mesma rota do botão "+ Novo Lead". Obrigatórios: nome (do titular), telefone (com DDD) e funil ("Home Equity", "Habitação"/"Financiamento" ou o nome do funil). etapa opcional (padrão: Prospecção, ou a 1ª do funil). Se o telefone já tem card, a ferramenta devolve o card existente: pergunte à pessoa se cria mesmo assim (criarMesmoAssim true). arquivoIds = arquivos do chat pra já anexar no card novo. Nunca invente dado: o que não estiver no pedido ou no documento fica vazio.', input_schema: { type: 'object', properties: { nome: { type: 'string' }, telefone: { type: 'string' }, funil: { type: 'string' }, etapa: { type: 'string' }, cpf: { type: 'string' }, email: { type: 'string' }, nascimento: { type: 'string', description: 'DD/MM/AAAA' }, valorCredito: { type: 'number' }, valorImovel: { type: 'number' }, participante2: { type: 'object', properties: { nome: { type: 'string' }, cpf: { type: 'string' }, telefone: { type: 'string' }, nascimento: { type: 'string' } } }, arquivoIds: { type: 'array', items: { type: 'string' } }, criarMesmoAssim: { type: 'boolean' }, semTelefone: { type: 'boolean', description: 'true só quando a pessoa disse que não tem o telefone' }, linkOrigem: { type: 'string', description: 'o link (Drive/Adobe/Dropbox) de onde vieram os documentos, vira nota no card' } }, required: ['nome', 'funil'] } },
+  { name: 'criar_card', description: 'PREPARA (confirmação antes) um CARD NOVO (lead), pela mesma rota do botão "+ Novo Lead". Antes de chamar, SEMPRE pergunte à pessoa o telefone e o e-mail do cliente (mesmo que estejam nos documentos: mostre e peça pra confirmar ou corrigir) e o funil. Obrigatórios: nome (do titular), telefone (com DDD), e-mail e funil ("Home Equity", "Habitação"/"Financiamento" ou o nome do funil). etapa opcional (padrão: Prospecção, ou a 1ª do funil). Se o telefone já tem card, a ferramenta devolve o card existente: pergunte à pessoa se cria mesmo assim (criarMesmoAssim true). arquivoIds = arquivos do chat pra já anexar no card novo. Nunca invente dado: o que não estiver no pedido ou no documento fica vazio.', input_schema: { type: 'object', properties: { nome: { type: 'string' }, telefone: { type: 'string' }, funil: { type: 'string' }, etapa: { type: 'string' }, cpf: { type: 'string' }, email: { type: 'string' }, nascimento: { type: 'string', description: 'DD/MM/AAAA' }, valorCredito: { type: 'number' }, valorImovel: { type: 'number' }, participante2: { type: 'object', properties: { nome: { type: 'string' }, cpf: { type: 'string' }, telefone: { type: 'string' }, nascimento: { type: 'string' } } }, arquivoIds: { type: 'array', items: { type: 'string' } }, criarMesmoAssim: { type: 'boolean' }, semTelefone: { type: 'boolean', description: 'true só quando a pessoa disse que não tem o telefone' }, semEmail: { type: 'boolean', description: 'true só quando a pessoa disse que não tem o e-mail' }, linkOrigem: { type: 'string', description: 'o link (Drive/Adobe/Dropbox) de onde vieram os documentos, vira nota no card' } }, required: ['nome', 'funil'] } },
   { name: 'abrir_link', description: 'Abre um LINK de compartilhamento que a pessoa colou no chat (pasta ou arquivo do Google Drive pela conexão Google do CRM; Adobe; Dropbox), baixa os PDFs/fotos (pastas: inclui subpastas) e devolve cada um com arquivoId, como se tivesse sido anexado no chat. Depois: ler_arquivo_do_chat pra tirar os dados, anexar_documento ou criar_card com esses arquivoIds. Só lê: não grava nada. Use SEMPRE que a mensagem tiver link do drive.google.com/docs.google.com/Adobe/Dropbox — nunca diga que não consegue abrir.', input_schema: { type: 'object', properties: { url: { type: 'string' } }, required: ['url'] } },
 ];
 export const ACTION_TOOL_NAMES = new Set(ACTION_TOOLS.map((t) => t.name));
@@ -379,7 +380,7 @@ const NOME_BANCO: Record<string, string> = { INTER: 'Inter', CREDITAS: 'Creditas
 
 /** Roda (ou prepara) uma ferramenta de ação. token = Authorization de quem está falando (pras ações diretas que passam pelas rotas). */
 export type DocAttachment = { type: 'document'; leadId: string; source: 'att' | 'drive'; ref: string; fileName: string; mimeType: string };
-export async function runActionTool(p: { accountId: string; userId: string; token: string; name: string; input: any; fila: PendingAction[]; nav: ScreenNav[]; audio?: AudioReq[]; copiar?: CopyReq[]; ui?: string[]; docs?: DocAttachment[] }): Promise<unknown> {
+export async function runActionTool(p: { accountId: string; userId: string; token: string; name: string; input: any; conversa?: Fala[]; fila: PendingAction[]; nav: ScreenNav[]; audio?: AudioReq[]; copiar?: CopyReq[]; ui?: string[]; docs?: DocAttachment[] }): Promise<unknown> {
   const { accountId, userId, input } = p;
   switch (p.name) {
     case 'abrir_na_tela': {
@@ -1053,7 +1054,7 @@ export async function runActionTool(p: { accountId: string; userId: string; toke
         ...(cardsComEssaPasta.length ? { cardsComEssaPasta } : {}),
         instrucao: cardsComEssaPasta.length
           ? 'Essa pasta já é a pasta de um card: diga qual e pergunte se é esse cliente antes de criar outro.'
-          : 'Os arquivos agora são arquivos do chat (arquivoId). Pra criar card: ler_arquivo_do_chat nos documentos de identificação (RG/CNH/certidão: nome completo, CPF, nascimento; e telefone/e-mail se aparecer em ficha/proposta) — o nome da pasta costuma ser o nome do cliente. Depois pergunte NUMA frase o funil (Home Equity ou Habitação) e o telefone se não achou; com a resposta chame criar_card com arquivoIds de TODOS os arquivos e linkOrigem = o link.',
+          : 'Os arquivos agora são arquivos do chat (arquivoId). Pra criar card: ler_arquivo_do_chat nos documentos de identificação (RG/CNH/certidão: nome completo, CPF, nascimento; e telefone/e-mail se aparecer em ficha/proposta) — o nome da pasta costuma ser o nome do cliente. Depois pergunte SEMPRE, numa frase, o funil (Home Equity ou Habitação), o telefone e o e-mail — se achou, escreva o que achou e peça pra confirmar ou corrigir; com a resposta chame criar_card com arquivoIds de TODOS os arquivos e linkOrigem = o link.',
       };
     }
     case 'criar_card': {
@@ -1062,9 +1063,17 @@ export async function runActionTool(p: { accountId: string; userId: string; toke
       // Telefone: o "+ Novo Lead" só exige o nome. Sem telefone (ex.: card feito da pasta de documentos — Fabio 04/12) o card nasce sem ele, mas só se a pessoa disse que não tem (semTelefone).
       const tel = telefoneDoCard(input?.telefone);
       if (!tel && String(input?.telefone || '').trim()) return { erro: `telefone inválido ("${input?.telefone || ''}") — preciso do DDD + número` };
-      if (!tel && input?.semTelefone !== true) return { erro: 'falta o telefone do cliente (com DDD). Pergunte; se a pessoa disser que não tem, chame de novo com semTelefone true.' };
+      // Telefone e e-mail só com a confirmação da PESSOA, mesmo achados nos documentos (Fabio 04/12).
+      const conversa = p.conversa || [];
+      const email = String(input?.email || '').trim().toLowerCase();
+      const tel2 = telefoneDoCard(input?.participante2?.telefone) || '';
+      const perguntar: string[] = [];
+      if (tel ? !confirmado(conversa, 'telefone', tel) : !(input?.semTelefone === true && dispensado(conversa, 'telefone'))) perguntar.push(tel ? `telefone (achado: ${tel} — pedir pra confirmar ou corrigir)` : 'telefone com DDD');
+      if (email ? !confirmado(conversa, 'email', email) : !(input?.semEmail === true && dispensado(conversa, 'email'))) perguntar.push(email ? `e-mail (achado: ${email} — pedir pra confirmar ou corrigir)` : 'e-mail');
+      if (tel2 && !confirmado(conversa, 'telefone', tel2)) perguntar.push(`telefone do 2º participante (achado: ${tel2} — confirmar ou corrigir)`);
       const f = norm(input?.funil || '');
-      if (!f) return { erro: 'preciso do funil: Home Equity ou Habitação (ou o nome do funil)' };
+      if (!f) perguntar.unshift('funil (Home Equity ou Habitação)');
+      if (perguntar.length) return { erro: 'ainda falta a pessoa confirmar antes de criar o card', perguntar, instrucao: 'Pergunte tudo numa frase só, escrevendo os telefones/e-mails achados exatamente como estão. Não crie sem a resposta. Se ela disser que não tem, use semTelefone/semEmail true.' };
       const pipes = await prisma.pipeline.findMany({ where: { accountId }, select: { id: true, name: true, department: { select: { name: true } }, stages: { orderBy: { order: 'asc' }, select: { id: true, name: true } } } });
       const rotulo = (x: (typeof pipes)[number]) => `${x.name}${x.department?.name ? ` (${x.department.name})` : ''}`;
       const setor = /habita|financ|^fh\b/.test(f) ? 'habita' : /home|equity|^he\b|garantia/.test(f) ? 'home' : /consorc/.test(f) ? 'consorc' : '';
