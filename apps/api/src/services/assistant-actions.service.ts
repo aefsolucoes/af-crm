@@ -1,7 +1,6 @@
 import crypto from 'crypto';
 import { prisma } from '../lib/prisma';
 import { confirmado, dispensado, Fala } from './contato-confirmado';
-import { CRM_TOOLS, montarPedido, descreverPedido, resposta as respostaCrm } from './assistant-crm.service';
 
 /**
  * AÇÕES DO ASSISTENTE ("Jarvis", Fabio 29/10: "todas, pode confirmar antes, no botão flutuante"; "preciso que ele entre na conversa também na tela, abra as coisas").
@@ -89,7 +88,6 @@ export const ACTION_TOOLS = [
   { name: 'anexar_documento', description: 'PREPARA (confirmação antes) colocar no card do cliente os arquivos que a pessoa anexou AQUI no chat: vão pra pasta do cliente no Drive e pra conversa do card pelo fluxo do CRM (o mesmo dos documentos que a equipe anexa no card) e entram na leitura/conferência de documentos. arquivoIds = os ids da mensagem "[Arquivos anexados no chat: …]" (todos, se a pessoa não escolher).', input_schema: { type: 'object', properties: { leadId: { type: 'string' }, arquivoIds: { type: 'array', items: { type: 'string' } } }, required: ['leadId', 'arquivoIds'] } },
   { name: 'criar_card', description: 'PREPARA (confirmação antes) um CARD NOVO (lead), pela mesma rota do botão "+ Novo Lead". Antes de chamar, SEMPRE pergunte à pessoa o telefone e o e-mail do cliente (mesmo que estejam nos documentos: mostre e peça pra confirmar ou corrigir) e o funil. Obrigatórios: nome (do titular), telefone (com DDD), e-mail e funil ("Home Equity", "Habitação"/"Financiamento" ou o nome do funil). etapa opcional (padrão: Prospecção, ou a 1ª do funil). Se o telefone já tem card, a ferramenta devolve o card existente: pergunte à pessoa se cria mesmo assim (criarMesmoAssim true). arquivoIds = arquivos do chat pra já anexar no card novo. Nunca invente dado: o que não estiver no pedido ou no documento fica vazio.', input_schema: { type: 'object', properties: { nome: { type: 'string' }, telefone: { type: 'string' }, funil: { type: 'string' }, etapa: { type: 'string' }, cpf: { type: 'string' }, email: { type: 'string' }, nascimento: { type: 'string', description: 'DD/MM/AAAA' }, valorCredito: { type: 'number' }, valorImovel: { type: 'number' }, participante2: { type: 'object', properties: { nome: { type: 'string' }, cpf: { type: 'string' }, telefone: { type: 'string' }, nascimento: { type: 'string' } } }, arquivoIds: { type: 'array', items: { type: 'string' } }, criarMesmoAssim: { type: 'boolean' }, semTelefone: { type: 'boolean', description: 'true só quando a pessoa disse que não tem o telefone' }, semEmail: { type: 'boolean', description: 'true só quando a pessoa disse que não tem o e-mail' }, linkOrigem: { type: 'string', description: 'o link (Drive/Adobe/Dropbox) de onde vieram os documentos, vira nota no card' } }, required: ['nome', 'funil'] } },
   { name: 'abrir_link', description: 'Abre um LINK de compartilhamento que a pessoa colou no chat (pasta ou arquivo do Google Drive pela conexão Google do CRM; Adobe; Dropbox), baixa os PDFs/fotos (pastas: inclui subpastas) e devolve cada um com arquivoId, como se tivesse sido anexado no chat. Depois: ler_arquivo_do_chat pra tirar os dados, anexar_documento ou criar_card com esses arquivoIds. Só lê: não grava nada. Use SEMPRE que a mensagem tiver link do drive.google.com/docs.google.com/Adobe/Dropbox — nunca diga que não consegue abrir.', input_schema: { type: 'object', properties: { url: { type: 'string' } }, required: ['url'] } },
-  ...CRM_TOOLS,
 ];
 export const ACTION_TOOL_NAMES = new Set(ACTION_TOOLS.map((t) => t.name));
 
@@ -1129,16 +1127,6 @@ export async function runActionTool(p: { accountId: string; userId: string; toke
       const origem = String(input?.linkOrigem || '').trim().slice(0, 300);
       return pendente({ accountId, userId, tipo: 'criar_card', params: { body, ids, onde: `${pipe.name} → ${etapa.name}`, origem }, descricao: `Criar o card "${body.name}" (${tel || 'sem telefone'}) em ${rotulo(pipe)} → ${etapa.name}, com você como responsável.${dados.length ? `\nDados: ${dados.join(' · ')}` : ''}${arqs.length ? `\nE anexar: ${arqs.map((x) => x.nome).join(', ')} (pasta do Drive + conversa + conferência).` : ''}\nAs automações de lead novo rodam como no "+ Novo Lead".` }, p.fila);
     }
-    case 'consultar_crm': {
-      const x = await montarPedido({ accountId, userId, input, direta: true });
-      if ('erro' in x) return x;
-      return respostaCrm(await callApi(p.token, x.f.m, x.url, x.corpo));
-    }
-    case 'acao_crm': {
-      const x = await montarPedido({ accountId, userId, input, direta: false });
-      if ('erro' in x) return x;
-      return pendente({ accountId, userId, tipo: 'acao_crm', params: { m: x.f.m, url: x.url, corpo: x.corpo, desc: x.f.desc }, descricao: descreverPedido(x) }, p.fila);
-    }
     default: return { erro: `ferramenta desconhecida: ${p.name}` };
   }
 }
@@ -1250,11 +1238,6 @@ export async function confirmPendingAction(p: { accountId: string; userId: strin
     case 'confirmar_endereco_certidao': { await callApi(p.token, "POST", "/certidoes/confirmar-endereco", x0); return { ok: true, resultado: `Mensagem enviada. Quando o cliente confirmar, eu peço a certidão sozinho.` }; }
     case 'pedir_certidao_docs': await callApi(p.token, 'POST', '/certidoes/from-docs', { leadId: x0.leadId, sendPix: x0.sendPix !== false, porEndereco: x0.porEndereco === true }); return { ok: true, resultado: x0.sendPix === false ? 'Certidão pedida; quando o PIX sair (alguns minutos) você recebe um aviso — é só me pedir o PIX que eu mostro pra copiar.' : 'Certidão pedida; a extensão do ONR faz o pedido e o PIX vai pro cliente.' };
     case 'pedir_certidao': await callApi(p.token, 'POST', '/certidoes', x); return { ok: true, resultado: x.sendPix === false ? 'Certidão pedida; quando o PIX sair (alguns minutos) você recebe um aviso — é só me pedir o PIX que eu mostro pra copiar.' : 'Certidão pedida; a extensão do ONR faz o pedido e o PIX vai pro cliente.' };
-    case 'acao_crm': {
-      const r = await callApi(p.token, x0.m, x0.url, x0.m === 'DELETE' ? undefined : x0.corpo);
-      if (r?.ok === false) throw new Error(String(r.error || r.erro || r.message || 'o CRM recusou').slice(0, 240));
-      return { ok: true, resultado: String(r?.mensagem || `Feito: ${x0.desc}.`).slice(0, 400) };
-    }
     default: throw new Error('ação desconhecida');
   }
 }

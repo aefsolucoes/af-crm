@@ -15,7 +15,7 @@ router.post('/chat', async (req: AuthRequest, res: Response) => {
   try {
     const messages = (Array.isArray(req.body?.messages) ? req.body.messages : []) as ChatMsg[];
     const user = await prisma.user.findUnique({ where: { id: req.user!.id }, select: { name: true } });
-    res.json(await assistantChat({ accountId: req.user!.accountId, userId: req.user!.id, userName: user?.name || 'a equipe', token: String(req.headers.authorization || ''), voice: req.body?.voice === true, messages, tela: String(req.body?.tela || '').slice(0, 300) }));
+    res.json(await assistantChat({ accountId: req.user!.accountId, userId: req.user!.id, userName: user?.name || 'a equipe', token: String(req.headers.authorization || ''), voice: req.body?.voice === true, messages }));
   } catch (err: any) {
     res.status(400).json({ error: err?.message || 'O assistente não respondeu agora' });
   }
