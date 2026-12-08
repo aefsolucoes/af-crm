@@ -25,6 +25,9 @@ const SANTANDER_MANUAL = /AN[ÁA]LISE MANUAL ABERTA/i;
  *  Portal Parceiros Santander — reler a lista não muda nada. A conferência já para sozinha nesse status (afterReport, 26/11), mas a retomada das 7h via a RODADA (RUN + "conferir")
  *  e abria outra cadeia de 18 conferências todo dia. Como a análise manual: espera a equipe seguir no portal e usar "Conferir". */
 const SANTANDER_PASSIVEL = /PASS[ÍI]VEL DE AN[ÁA]LISE/i;
+/** Santander "Cadastro Divergente" (Fabio 08/12, Inaldejane: "por que o CRM está fazendo consulta de cadastro no Santander desse cliente?"): só muda com o cadastro corrigido e uma RODADA nova.
+ *  A conferência para sozinha (afterReport), mas a retomada das 7h abria outra todo dia (03 a 08/12) — e cada uma repetia a nota e o push de divergência (com a IA ligada, a pergunta ao cliente). */
+const SANTANDER_DIVERGENTE = /CADASTRO\s+DIVERG/i;
 const NAO_ACHEI_MIN = 30; // a lista do portal pode demorar a mostrar a proposta recém-enviada
 const SIMULACAO_MIN = 120; // Santander leva um tempo pra sair de "Simulação"
 const RUN_GAP_COBRANCA_MS = 3 * 3600_000; // cliente cobrando de novo não dispara outra rodada em menos de 3 h
@@ -74,6 +77,7 @@ export function planRecovery(rows: RecRow[], opts: { now?: number; loginNeeded?:
     const desde = mine.filter((r) => r.createdAt.getTime() >= ultimaRodada.createdAt.getTime());
     if (desde.some((r) => SANTANDER_MANUAL.test(r.detail || ''))) continue; // análise manual aberta: espera os documentos
     if (bank === 'CREDIMORAR' && desde.some((r) => r.kind === 'CHECK' && SANTANDER_PASSIVEL.test(r.detail || ''))) continue; // enviada, só anda pelo Portal Parceiros Santander
+    if (bank === 'CREDIMORAR' && desde.some((r) => SANTANDER_DIVERGENTE.test(r.detail || ''))) continue; // espera o cadastro ser corrigido (a correção pede rodada nova)
 
     if (efetiva.status === 'FAILED') {
       const d = efetiva.detail || '';
