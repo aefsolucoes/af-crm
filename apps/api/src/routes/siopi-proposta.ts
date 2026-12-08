@@ -2,7 +2,8 @@ import { Router, Response } from 'express';
 import { authMiddleware, AuthRequest } from '../middleware/auth';
 import { prisma } from '../lib/prisma';
 import { requirePermission } from '../middleware/permission';
-import { pedirPropostaSiopi, proximaPropostaSiopi, reportPropostaSiopi, pedirComplementarSiopi, pedirImovelSiopi, pedirValoresSiopi, pedirParticipantesSiopi } from '../services/siopi-proposta.service';
+import { pedirPropostaSiopi, proximaPropostaSiopi, reportPropostaSiopi, pedirComplementarSiopi, pedirImovelSiopi, pedirValoresSiopi, pedirParticipantesSiopi, pedirEtapaSiopi, pedirDocumentosSiopi } from '../services/siopi-proposta.service';
+import { arquivoDoPlano } from '../services/siopi-documentos.service';
 
 // Proposta da contratação da CAIXA no SIOPI (Fabio 16/11 e 18/11) — usada pela extensão "SIOPI (A&F)".
 const router = Router();
@@ -57,6 +58,27 @@ router.post('/:leadId/participantes', requirePermission('funnel_manage'), async 
   const quem = (await prisma.user.findUnique({ where: { id: req.user!.id }, select: { name: true } }))?.name || 'equipe';
   const b = req.body || {};
   const erro = await pedirParticipantesSiopi(req.user!.accountId, req.params.leadId, quem, { salvar: b.salvar === true, alterarEtapa: b.alterarEtapa === true, numero: b.numero ? String(b.numero) : undefined, ordens: Array.isArray(b.ordens) ? b.ordens.map(Number).filter((n: number) => n > 0) : undefined }).catch((e) => e?.message || 'erro');
+  if (erro) return res.status(400).json({ error: erro });
+  res.json({ ok: true });
+});
+
+// Documentos (08/12): { } = monta o plano pela pasta e só confere; { salvar: true, autenticidade: 'ORIGINAL' | 'MO30595' } grava o plano conferido.
+router.post('/:leadId/documentos', requirePermission('funnel_manage'), async (req: AuthRequest, res: Response) => {
+  const quem = (await prisma.user.findUnique({ where: { id: req.user!.id }, select: { name: true } }))?.name || 'equipe';
+  const b = req.body || {};
+  const erro = await pedirDocumentosSiopi(req.user!.accountId, req.params.leadId, quem, { salvar: b.salvar === true, autenticidade: b.autenticidade ? String(b.autenticidade) : undefined, emissoes: b.emissoes && typeof b.emissoes === 'object' ? b.emissoes : undefined, tirar: Array.isArray(b.tirar) ? b.tirar.map(String) : undefined }).catch((e) => e?.message || 'erro');
+  if (erro) return res.status(400).json({ error: erro });
+  res.json({ ok: true });
+});
+router.get('/:leadId/documento/:chave', async (req: AuthRequest, res: Response) => {
+  try { const a = await arquivoDoPlano(req.user!.accountId, req.params.leadId, req.params.chave); if (!a) return res.status(404).json({ error: 'Documento fora do plano do card' }); res.json(a); } catch (e: any) { res.status(500).json({ error: e?.message || 'Erro ao baixar o documento' }); }
+});
+
+// Etapas de um passo só (08/12): situacao (só leitura) | dadosAdicionais | checklist | avaliacao. Sem { salvar: true } só conferem.
+router.post('/:leadId/etapa/:passo', requirePermission('funnel_manage'), async (req: AuthRequest, res: Response) => {
+  const quem = (await prisma.user.findUnique({ where: { id: req.user!.id }, select: { name: true } }))?.name || 'equipe';
+  const b = req.body || {};
+  const erro = await pedirEtapaSiopi(req.user!.accountId, req.params.leadId, quem, req.params.passo, { salvar: b.salvar === true, alterarEtapa: b.alterarEtapa === true, pendenciaJudicial: b.pendenciaJudicial, imovelFinanciado: b.imovelFinanciado, novaData: b.novaData === true }).catch((e) => e?.message || 'erro');
   if (erro) return res.status(400).json({ error: erro });
   res.json({ ok: true });
 });
