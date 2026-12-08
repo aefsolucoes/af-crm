@@ -18,6 +18,32 @@ const AUTORIZOU_EMISSAO = '🏛️ CLIENTE AUTORIZOU A EMISSÃO DA CERTIDÃO'; /
 const digits = (v: unknown) => String(v ?? '').replace(/\D/g, '');
 const note = (leadId: string, content: string) => prisma.note.create({ data: { leadId, type: 'COMMENT', content } }).catch(() => {});
 
+export type OpcaoMatricula = { matricula: string; rotulo: string; descricao: string; endereco: string };
+
+/** TODAS as matrículas que a IA leu num documento. A escritura de apto + box traz duas ("129.116; 129.115"): juntar os dígitos dava "129116129115" e o pedido ia ao portal com número que não existe
+ *  (Fabio 08/12, Cleci). Com mais de uma o CRM NÃO escolhe sozinho: o card abre um pop-up com o endereço/descrição de cada uma e o colaborador escolhe (Fabio 08/12). A descrição vem da
+ *  observação da leitura ("o apartamento 101 (matrícula 129.116) e o box 07 (matrícula 129.115)"); sem ela fica só o número e o endereço do documento. Pura (testável). */
+export function matriculasDoDoc(r: { matricula?: string; observacao?: string; endereco?: string }): OpcaoMatricula[] {
+  const obs = String(r.observacao ?? '');
+  const out: OpcaoMatricula[] = [];
+  let prevEnd = 0;
+  for (const parte of String(r.matricula ?? '').split(/[;,/|\n]+|\s+e\s+/i)) {
+    const num = /\d[\d.]*\d|\d/.exec(parte);
+    const d = digits(num?.[0]);
+    if (!num || d.length < 1 || d.length > 12 || out.some((o) => o.matricula === d)) continue;
+    let descricao = '';
+    const m = new RegExp(`\\(\\s*matr[ií]cula\\s*(?:n[ºo°.]*\\s*)?${d.split('').join('\\.?')}\\s*\\)`, 'i').exec(obs);
+    if (m) {
+      const seg = obs.slice(Math.max(prevEnd, m.index - 90), m.index);
+      const k = /\b(apartamento|apto|box|vaga|garagem|casa|lote|sala|loja|terreno|unidade|im[oó]vel|estacionamento|cobertura|sobrado|galp[aã]o|conjunto)\b/i.exec(seg);
+      if (k) descricao = seg.slice(k.index).trim().slice(0, 80);
+      prevEnd = m.index + m[0].length;
+    }
+    out.push({ matricula: d, rotulo: num[0], descricao, endereco: String(r.endereco ?? '').slice(0, 200) });
+  }
+  return out;
+}
+
 /** Cidade e UF de um texto como "Ofício de Registro de Imóveis da Comarca de Itapema/SC" ou "…, Bairro Meia Praia, Itapema/SC". Pura (testável). */
 export function cidadeUfDe(txt: string): { cidade: string; uf: string } | null {
   const m = /\/\s*([A-Z]{2})\b/.exec(String(txt || ''));
@@ -85,7 +111,7 @@ export function cidadeUfSemBarra(txt: string, cf: Record<string, any>): { cidade
 }
 
 /** Matrícula + cartório + cidade/UF lidos nos documentos do cliente (escritura, IPTU, cadastro). null se não der pra pedir. Pura. */
-export function certidaoFromDocs(cf: Record<string, any>): { matricula: string; cartorio: string; cidade: string; uf: string } | null {
+export function certidaoFromDocs(cf: Record<string, any>): { matricula: string; cartorio: string; cidade: string; uf: string; escolher?: boolean; opcoes?: OpcaoMatricula[] } | null {
   // Matrícula DIVERGENTE (Fabio 21/10, Edson: a certidão do cliente é da 70.617 e o termo de quitação cita a 94168 — antiga, transporte, matrícula-mãe ou nova): pede a certidão da matrícula CORRETA.
   const dv = cf._matriculaDivergente as { correta?: string; cidade?: string; uf?: string; cartorio?: string } | undefined;
   if (dv?.correta && dv.cidade && dv.uf) {
@@ -93,7 +119,7 @@ export function certidaoFromDocs(cf: Record<string, any>): { matricula: string; 
     return { matricula: digits(dv.correta), cartorio: n ? `${n}º - ${dv.cidade.toUpperCase()}` : 'AUTO', cidade: dv.cidade, uf: dv.uf };
   }
   const revs = (Object.values((cf._docReview || {}) as Record<string, Rev>) as Rev[]).filter((r) => r && r.resultado !== 'NAO_DOCUMENTO');
-  const comMat = revs.filter((r) => digits(r.matricula).length >= 1 && digits(r.matricula).length <= 12);
+  const comMat = revs.filter((r) => matriculasDoDoc(r).length);
   if (!comMat.length) return null;
   // prefere a escritura (traz matrícula + cartório); senão qualquer documento do imóvel que cite a matrícula
   const ordenado = [...comMat].sort((a, b) => (/ESCRITURA/.test(String(b.tipo)) ? 1 : 0) - (/ESCRITURA/.test(String(a.tipo)) ? 1 : 0));
@@ -102,7 +128,11 @@ export function certidaoFromDocs(cf: Record<string, any>): { matricula: string; 
     if (cu) {
       // O nome do cartório vem NA ESCRITURA (Fabio 20/10): usa o número dele ("1º Ofício") pra a extensão achar o cartório na lista do portal; sem número (cartório único) vai 'AUTO'.
       const n = numeroDoCartorio(String(r.cartorio || ''));
-      return { matricula: digits(r.matricula), cartorio: n ? `${n}º - ${cu.cidade.toUpperCase()}` : 'AUTO', cidade: cu.cidade, uf: cu.uf };
+      // Mais de uma matrícula no documento (apto + box): só vale a que o colaborador escolheu no card (`_matriculaEscolhida`); sem escolha, `escolher` trava o pedido automático e o card mostra o pop-up.
+      const ops = matriculasDoDoc(r);
+      const esc = String((cf._matriculaEscolhida as { matricula?: string } | undefined)?.matricula || '');
+      const escolhida = ops.length > 1 ? ops.find((o) => o.matricula === esc) : undefined;
+      return { matricula: (escolhida || ops[0]).matricula, cartorio: n ? `${n}º - ${cu.cidade.toUpperCase()}` : 'AUTO', cidade: cu.cidade, uf: cu.uf, ...(ops.length > 1 && !escolhida ? { escolher: true, opcoes: ops } : {}) };
     }
   }
   return null;
@@ -257,6 +287,7 @@ export async function maybeOfferCertidao(accountId: string, leadId: string, io: 
   const d = certidaoFromDocs(cf);
   // Endereço só em ÚLTIMO CASO (Fabio 14/11): antes pede a escritura pública ou o contrato de compra e venda; só quem disse que não tem nenhum dos dois (_certidaoSemDocumento) vai pelo endereço.
   if (!d) return opts.porEnderecoOk && cf._certidaoSemDocumento ? maybeOfferPorEndereco(accountId, leadId, lead, cf, io) : false;
+  if (d.escolher) { await avisaEscolherMatricula(accountId, leadId, lead.name, d.opcoes || [], d.cidade, d.uf); return false; } // mais de uma matrícula: o colaborador escolhe no card antes de qualquer oferta
   const oferta = cf._certidaoOffer as { matricula?: string; at?: string } | undefined;
   if (oferta?.matricula === d.matricula) return false; // já ofereci (aceitou, recusou ou está esperando a resposta)
   const ativo = await prisma.certidaoRequest.findFirst({ where: { leadId, matricula: d.matricula, status: { notIn: ['CANCELLED', 'FAILED'] } }, select: { id: true } });
@@ -322,13 +353,27 @@ async function jaTemCertidaoValida(leadId: string, cf: Record<string, any>): Pro
 }
 
 /** Cria o pedido no ONR (a extensão pega na fila): chamado quando o cliente aceitou. Uma vez por matrícula. */
-export async function ensureCertidaoRequest(accountId: string, leadId: string, opts: { manual?: boolean; userId?: string; sendPix?: boolean; porEndereco?: boolean; clientIntro?: string } = {}): Promise<{ created: boolean; why?: string; agendado?: boolean }> {
+export async function ensureCertidaoRequest(accountId: string, leadId: string, opts: { manual?: boolean; userId?: string; sendPix?: boolean; porEndereco?: boolean; clientIntro?: string; matricula?: string } = {}): Promise<{ created: boolean; why?: string; agendado?: boolean }> {
   const lead = await carrega(leadId);
   if (!lead || lead.accountId !== accountId) return { created: false, why: 'lead não encontrado' };
   const cf = (lead.customFields || {}) as Record<string, any>;
   // Clique da equipe no botão do card (opts.manual) vale sempre; o caminho automático respeita a chave e a certidão que o cliente já mandou.
   if (!opts.manual && (await jaTemCertidaoValida(leadId, cf))) return { created: false, why: 'o cliente já enviou a certidão de ônus/matrícula e o banco não recusou' };
-  const d = opts.porEndereco ? null : certidaoFromDocs(cf);
+  let d = opts.porEndereco ? null : certidaoFromDocs(cf);
+  // Mais de uma matrícula no documento (apto + box — Fabio 08/12): o CRM NÃO junta nem escolhe. Só segue com a matrícula que o colaborador escolheu no pop-up do card (opts.matricula, uma das lidas).
+  if (d?.escolher) {
+    const opt = (d.opcoes || []).find((o) => o.matricula === digits(opts.matricula));
+    if (!opt) {
+      await avisaEscolherMatricula(accountId, leadId, lead.name, d.opcoes || [], d.cidade, d.uf);
+      return { created: false, why: `o documento traz mais de uma matrícula (${(d.opcoes || []).map((o) => o.rotulo).join(' / ')}): escolha qual pedir no botão "Pedir certidão pelo ONR" do card` };
+    }
+    const fresh = await prisma.lead.findUnique({ where: { id: leadId }, select: { customFields: true } });
+    const cf2 = { ...((fresh?.customFields || {}) as Record<string, any>), _matriculaEscolhida: { matricula: opt.matricula, rotulo: opt.rotulo, descricao: opt.descricao, at: new Date().toISOString(), por: opts.userId || null } };
+    await prisma.lead.update({ where: { id: leadId }, data: { customFields: cf2 as any } });
+    cf._matriculaEscolhida = cf2._matriculaEscolhida;
+    d = certidaoFromDocs(cf);
+    if (!d || d.escolher) return { created: false, why: 'não consegui fixar a matrícula escolhida' };
+  }
   if (!d) {
     // Sem matrícula nos documentos (o cliente não sabe): pede POR ENDEREÇO (Fabio 29/10). Cartório 'AUTO': cidade com um só, a extensão escolhe; com mais de um,
     // o CRM pergunta ao cliente qual é; se ele não souber, a equipe confere no mapa do registro de imóveis.
@@ -372,14 +417,26 @@ export async function ensureCertidaoRequest(accountId: string, leadId: string, o
 }
 
 /** Pro botão "Pedir certidão pelo ONR" do card: dá pra pedir? (matrícula + cidade/UF lidas nos documentos e nenhum pedido andando). */
-export async function previewCertidaoDosDocs(accountId: string, leadId: string, opts: { porEndereco?: boolean } = {}): Promise<{ possible: boolean; matricula?: string; cidade?: string; uf?: string; jaTemCertidao: boolean; existe: boolean } | null> {
+export async function previewCertidaoDosDocs(accountId: string, leadId: string, opts: { porEndereco?: boolean } = {}): Promise<{ possible: boolean; matricula?: string; cidade?: string; uf?: string; jaTemCertidao: boolean; existe: boolean; opcoes?: OpcaoMatricula[] } | null> {
   const lead = await carrega(leadId);
   if (!lead || lead.accountId !== accountId) return null;
   const cf = (lead.customFields || {}) as Record<string, any>;
   const d = opts.porEndereco ? null : certidaoFromDocs(cf);
   const e = d ? null : await enderecoDoImovel(leadId, cf); // sem matrícula (ou pedido pelo endereço): pelo endereço do imóvel
-  const existe = !!(await prisma.certidaoRequest.findFirst({ where: { leadId, ...(d ? { matricula: d.matricula } : { pedidoPor: 'ENDERECO' }), status: { notIn: ['CANCELLED', 'FAILED'] } }, select: { id: true } }));
-  return { possible: !!(d || e) && !existe, matricula: d?.matricula || (e ? `pelo endereço: ${enderecoTexto(e.endereco)}` : undefined), cidade: d?.cidade || e?.cidade, uf: d?.uf || e?.uf, jaTemCertidao: await jaTemCertidaoValida(leadId, cf), existe };
+  // Com mais de uma matrícula no documento, "já existe pedido" vale se QUALQUER uma delas já foi pedida (o pop-up do card deixa escolher a outra só se ainda não foi).
+  const matriculas = d?.escolher ? (d.opcoes || []).map((o) => o.matricula) : d ? [d.matricula] : [];
+  const pedidas = matriculas.length ? await prisma.certidaoRequest.findMany({ where: { leadId, matricula: { in: matriculas }, status: { notIn: ['CANCELLED', 'FAILED'] } }, select: { matricula: true } }) : [];
+  const jaPedidas = new Set(pedidas.map((x) => x.matricula));
+  const opcoes = d?.escolher ? (d.opcoes || []).filter((o) => !jaPedidas.has(o.matricula)) : undefined;
+  const existe = d ? (d.escolher ? !opcoes!.length : jaPedidas.has(d.matricula)) : !!(await prisma.certidaoRequest.findFirst({ where: { leadId, pedidoPor: 'ENDERECO', status: { notIn: ['CANCELLED', 'FAILED'] } }, select: { id: true } }));
+  return { possible: !!(d || e) && !existe, matricula: d?.escolher ? undefined : d?.matricula || (e ? `pelo endereço: ${enderecoTexto(e.endereco)}` : undefined), cidade: d?.cidade || e?.cidade, uf: d?.uf || e?.uf, jaTemCertidao: await jaTemCertidaoValida(leadId, cf), existe, ...(opcoes ? { opcoes } : {}) };
+}
+
+/** Documento com mais de uma matrícula: avisa a equipe UMA vez (nota + push) pra escolher qual certidão pedir no pop-up do botão do card. */
+async function avisaEscolherMatricula(accountId: string, leadId: string, leadName: string, opcoes: OpcaoMatricula[], cidade: string, uf: string): Promise<void> {
+  const lista = opcoes.map((o) => `${o.rotulo}${o.descricao ? ` (${o.descricao})` : ''}`).join(' · ');
+  await manualStep({ accountId, leadId, leadName, step: `certidao-escolher-${opcoes.map((o) => o.matricula).join('-')}`, pushTitle: '🏛️ Escolha a matrícula da certidão', pushBody: `${leadName}: o documento traz ${opcoes.length} matrículas — escolha qual pedir no card`,
+    note: `🏛️ O documento do imóvel traz MAIS DE UMA matrícula (${cidade}/${uf}): ${lista}. O CRM não escolhe sozinho nem junta os números. Clique em "Pedir certidão pelo ONR" na aba Financiamento do card: abre um pop-up com o endereço de cada matrícula pra você escolher qual certidão pedir.` });
 }
 
 /** Opções de cartório que a extensão listou ao falhar ("… (opções: 1º OFÍCIO - X | 2º OFÍCIO - X)"). Pura (testável). */

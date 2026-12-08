@@ -5,6 +5,7 @@ import { ExternalLink, ScrollText, Search } from 'lucide-react';
 import api from '@/lib/api';
 import { getSocket } from '@/lib/socket';
 import { toast } from '@/components/ui/toast';
+import { Modal } from '@/components/ui/modal';
 
 /* Bloco "Certidões" dentro do card (aba Financiamento): pedidos de certidão de matrícula feitos pela extensão
  * "Certidão ONR". Só aparece se o card tem pedido. O botão "Confirmar pagamento" libera a busca da certidão no
@@ -29,6 +30,8 @@ const STATUS: Record<string, { label: string; cls: string }> = {
 export function LeadCertidoes({ leadId }: { leadId: string }) {
   const queryClient = useQueryClient();
   const [busy, setBusy] = useState<string | null>(null);
+  const [escolhendo, setEscolhendo] = useState(false);
+  const [escolhida, setEscolhida] = useState('');
   const key = ['certidoes', leadId];
   const { data } = useQuery<Certidao[]>({
     queryKey: key,
@@ -37,7 +40,7 @@ export function LeadCertidoes({ leadId }: { leadId: string }) {
   });
 
   // Botão "Pedir certidão pelo ONR" (contratação em modo manual): só quando os documentos trazem matrícula + cidade/UF e não há pedido andando.
-  const { data: pode } = useQuery<{ possible: boolean; matricula?: string; cidade?: string; uf?: string; jaTemCertidao: boolean }>({
+  const { data: pode } = useQuery<{ possible: boolean; matricula?: string; cidade?: string; uf?: string; jaTemCertidao: boolean; opcoes?: { matricula: string; rotulo: string; descricao: string; endereco: string }[] }>({
     queryKey: ['certidao-from-docs', leadId],
     queryFn: async () => (await api.get('/api/certidoes/from-docs', { params: { leadId } })).data,
     refetchInterval: 120_000,
@@ -54,13 +57,33 @@ export function LeadCertidoes({ leadId }: { leadId: string }) {
   const podePedir = !!pode?.possible;
   if ((!data || data.length === 0) && !podePedir) return null;
 
+  // Documento com MAIS DE UMA matrícula (apto + box): o CRM não junta nem escolhe — o colaborador escolhe aqui, vendo o endereço de cada uma (Fabio 08/12).
+  const opcoes = pode?.opcoes || [];
+
   async function pedirPeloOnr() {
+    if (opcoes.length > 1) { setEscolhida(''); setEscolhendo(true); return; }
     const txt = `Pedir a certidão da matrícula ${pode?.matricula} (${pode?.cidade}/${pode?.uf}) pelo ONR?\n\nA extensão faz o pedido no RI Digital e o PIX (em torno de R$ 40 a R$ 100) vai direto pro cliente. Só peça com o OK dele.${pode?.jaTemCertidao ? '\n\nATENÇÃO: o card já tem uma certidão de ônus/matrícula enviada pelo cliente.' : ''}`;
     if (!window.confirm(txt)) return;
     setBusy('pedir');
     try {
       await api.post('/api/certidoes/from-docs', { leadId });
       toast('Pedido feito — a extensão pede no RI Digital e o PIX vai ao cliente', 'success');
+      queryClient.invalidateQueries({ queryKey: key });
+      queryClient.invalidateQueries({ queryKey: ['certidao-from-docs', leadId] });
+    } catch (err: any) {
+      toast(err?.response?.data?.error || 'Erro ao pedir a certidão', 'error');
+    } finally { setBusy(null); }
+  }
+
+  async function pedirEscolhida() {
+    const o = opcoes.find((x) => x.matricula === escolhida);
+    if (!o) return;
+    if (!window.confirm(`Pedir a certidão da matrícula ${o.rotulo}${o.descricao ? ` (${o.descricao})` : ''} (${pode?.cidade}/${pode?.uf}) pelo ONR?\n\nA extensão faz o pedido no RI Digital e o PIX (em torno de R$ 40 a R$ 100) vai direto pro cliente. Só peça com o OK dele.`)) return;
+    setBusy('pedir');
+    try {
+      await api.post('/api/certidoes/from-docs', { leadId, matricula: o.matricula });
+      toast(`Pedido feito da matrícula ${o.rotulo} — a extensão pede no RI Digital e o PIX vai ao cliente`, 'success');
+      setEscolhendo(false);
       queryClient.invalidateQueries({ queryKey: key });
       queryClient.invalidateQueries({ queryKey: ['certidao-from-docs', leadId] });
     } catch (err: any) {
@@ -98,7 +121,7 @@ export function LeadCertidoes({ leadId }: { leadId: string }) {
       </div>
       {podePedir && (
         <div className="mb-2 flex flex-wrap items-center gap-2 rounded-md bg-slate-50 px-2 py-1.5">
-          <span className="text-[11px] text-slate-600">Matrícula {pode?.matricula} ({pode?.cidade}/{pode?.uf}) lida nos documentos.</span>
+          <span className="text-[11px] text-slate-600">{opcoes.length > 1 ? `O documento traz ${opcoes.length} matrículas (${pode?.cidade}/${pode?.uf}): escolha qual certidão pedir.` : `Matrícula ${pode?.matricula} (${pode?.cidade}/${pode?.uf}) lida nos documentos.`}</span>
           <button
             onClick={pedirPeloOnr}
             disabled={busy === 'pedir'}
@@ -108,6 +131,24 @@ export function LeadCertidoes({ leadId }: { leadId: string }) {
           </button>
         </div>
       )}
+      <Modal open={escolhendo} onClose={() => setEscolhendo(false)} title="Qual matrícula pedir?" size="md">
+        <p className="mb-3 text-xs text-slate-600">O documento do imóvel traz mais de uma matrícula. Escolha a da certidão que vai ser pedida ({pode?.cidade}/{pode?.uf}) — o CRM não escolhe sozinho.</p>
+        <div className="space-y-2">
+          {opcoes.map((o) => (
+            <label key={o.matricula} className={`flex cursor-pointer items-start gap-2 rounded-md border p-2.5 text-xs ${escolhida === o.matricula ? 'border-blue-500 bg-blue-50' : 'border-slate-200 hover:bg-slate-50'}`}>
+              <input type="radio" name="matricula-certidao" className="mt-0.5" checked={escolhida === o.matricula} onChange={() => setEscolhida(o.matricula)} />
+              <span>
+                <span className="block font-semibold text-slate-800">Matrícula {o.rotulo}{o.descricao ? ` — ${o.descricao}` : ''}</span>
+                {o.endereco && <span className="block text-slate-500">{o.endereco}</span>}
+              </span>
+            </label>
+          ))}
+        </div>
+        <div className="mt-4 flex justify-end gap-2">
+          <button onClick={() => setEscolhendo(false)} className="rounded border border-slate-300 px-3 py-1.5 text-xs text-slate-600 hover:bg-slate-50">Cancelar</button>
+          <button onClick={pedirEscolhida} disabled={!escolhida || busy === 'pedir'} className="rounded bg-blue-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-blue-700 disabled:opacity-50">{busy === 'pedir' ? 'Pedindo…' : 'Pedir esta certidão'}</button>
+        </div>
+      </Modal>
       <div className="space-y-2">
         {(data || []).map((c) => {
           const st = STATUS[c.status] || { label: c.status, cls: 'bg-slate-100 text-slate-600' };
