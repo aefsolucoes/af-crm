@@ -139,6 +139,17 @@ router.post('/:id/pdfs', express.json({ limit: '40mb' }), async (req: AuthReques
   } catch (err) { fail(res, err, 'Erro ao guardar a certidão', 400); }
 });
 
+// Botão "Copiar PIX" do card (Fabio 08/12): devolve o código copia-e-cola do pedido que aguarda pagamento. Só enquanto não foi pago; fora da lista pra o código não andar em toda consulta.
+router.get('/:id/pix', async (req: AuthRequest, res: Response) => {
+  try {
+    const r = await prisma.certidaoRequest.findFirst({ where: { id: req.params.id, accountId: req.user!.accountId }, select: { status: true, paidAt: true, pixCode: true, valorCents: true, pixExpiresAt: true } });
+    if (!r) return res.status(404).json({ error: 'Pedido não encontrado' });
+    if (r.paidAt || r.status !== 'AWAITING_PAYMENT') return res.status(400).json({ error: 'Esse pedido não está aguardando pagamento' });
+    if (!r.pixCode || r.pixCode === 'ADOTADO') return res.status(404).json({ error: 'O PIX ainda não foi capturado no portal — tente de novo em 1 ou 2 minutos' });
+    res.json({ code: r.pixCode, valorCents: r.valorCents, pixExpiresAt: r.pixExpiresAt });
+  } catch (err) { fail(res, err, 'Erro ao buscar o PIX'); }
+});
+
 router.post('/:id/cancel', async (req: AuthRequest, res: Response) => {
   try { const r = await cancelCertidao(prisma, { accountId: req.user!.accountId, id: req.params.id, userId: req.user!.id }); res.json({ ok: true, status: r.status }); } catch (err) { fail(res, err, 'Erro ao cancelar', 400); }
 });

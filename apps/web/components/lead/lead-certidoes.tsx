@@ -1,7 +1,7 @@
 'use client';
 import { useEffect, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { ExternalLink, ScrollText, Search } from 'lucide-react';
+import { Copy, ExternalLink, ScrollText, Search } from 'lucide-react';
 import api from '@/lib/api';
 import { getSocket } from '@/lib/socket';
 import { toast } from '@/components/ui/toast';
@@ -32,6 +32,7 @@ export function LeadCertidoes({ leadId }: { leadId: string }) {
   const [busy, setBusy] = useState<string | null>(null);
   const [escolhendo, setEscolhendo] = useState(false);
   const [escolhida, setEscolhida] = useState('');
+  const [pixComigo, setPixComigo] = useState(false);
   const key = ['certidoes', leadId];
   const { data } = useQuery<Certidao[]>({
     queryKey: key,
@@ -61,13 +62,17 @@ export function LeadCertidoes({ leadId }: { leadId: string }) {
   const opcoes = pode?.opcoes || [];
 
   async function pedirPeloOnr() {
-    if (opcoes.length > 1) { setEscolhida(''); setEscolhendo(true); return; }
-    const txt = `Pedir a certidão da matrícula ${pode?.matricula} (${pode?.cidade}/${pode?.uf}) pelo ONR?\n\nA extensão faz o pedido no RI Digital e o PIX (em torno de R$ 40 a R$ 100) vai direto pro cliente. Só peça com o OK dele.${pode?.jaTemCertidao ? '\n\nATENÇÃO: o card já tem uma certidão de ônus/matrícula enviada pelo cliente.' : ''}`;
-    if (!window.confirm(txt)) return;
+    setEscolhida(''); setPixComigo(false); setEscolhendo(true); // pop-up: escolhe a matrícula (se houver mais de uma) e se o PIX vai ao cliente ou fica com a equipe
+  }
+
+  async function pedirEscolhida() {
+    const o = opcoes.length > 1 ? opcoes.find((x) => x.matricula === escolhida) : undefined;
+    if (opcoes.length > 1 && !o) return;
     setBusy('pedir');
     try {
-      await api.post('/api/certidoes/from-docs', { leadId });
-      toast('Pedido feito — a extensão pede no RI Digital e o PIX vai ao cliente', 'success');
+      await api.post('/api/certidoes/from-docs', { leadId, ...(o ? { matricula: o.matricula } : {}), sendPix: !pixComigo });
+      toast(`Pedido feito${o ? ` da matrícula ${o.rotulo}` : ''} — a extensão pede no RI Digital e ${pixComigo ? 'o PIX fica aqui no card, pra você copiar' : 'o PIX vai ao cliente'}`, 'success');
+      setEscolhendo(false);
       queryClient.invalidateQueries({ queryKey: key });
       queryClient.invalidateQueries({ queryKey: ['certidao-from-docs', leadId] });
     } catch (err: any) {
@@ -75,19 +80,14 @@ export function LeadCertidoes({ leadId }: { leadId: string }) {
     } finally { setBusy(null); }
   }
 
-  async function pedirEscolhida() {
-    const o = opcoes.find((x) => x.matricula === escolhida);
-    if (!o) return;
-    if (!window.confirm(`Pedir a certidão da matrícula ${o.rotulo}${o.descricao ? ` (${o.descricao})` : ''} (${pode?.cidade}/${pode?.uf}) pelo ONR?\n\nA extensão faz o pedido no RI Digital e o PIX (em torno de R$ 40 a R$ 100) vai direto pro cliente. Só peça com o OK dele.`)) return;
-    setBusy('pedir');
+  async function copiarPix(c: Certidao) {
+    setBusy(`pix-${c.id}`);
     try {
-      await api.post('/api/certidoes/from-docs', { leadId, matricula: o.matricula });
-      toast(`Pedido feito da matrícula ${o.rotulo} — a extensão pede no RI Digital e o PIX vai ao cliente`, 'success');
-      setEscolhendo(false);
-      queryClient.invalidateQueries({ queryKey: key });
-      queryClient.invalidateQueries({ queryKey: ['certidao-from-docs', leadId] });
+      const { data: r } = await api.get<{ code: string; valorCents?: number | null }>(`/api/certidoes/${c.id}/pix`);
+      await navigator.clipboard.writeText(r.code);
+      toast(`PIX copiado${r.valorCents ? ` (R$ ${(r.valorCents / 100).toFixed(2).replace('.', ',')})` : ''} — é só colar no app do banco`, 'success');
     } catch (err: any) {
-      toast(err?.response?.data?.error || 'Erro ao pedir a certidão', 'error');
+      toast(err?.response?.data?.error || 'Não consegui copiar o PIX', 'error');
     } finally { setBusy(null); }
   }
 
@@ -131,10 +131,14 @@ export function LeadCertidoes({ leadId }: { leadId: string }) {
           </button>
         </div>
       )}
-      <Modal open={escolhendo} onClose={() => setEscolhendo(false)} title="Qual matrícula pedir?" size="md">
-        <p className="mb-3 text-xs text-slate-600">O documento do imóvel traz mais de uma matrícula. Escolha a da certidão que vai ser pedida ({pode?.cidade}/{pode?.uf}) — o CRM não escolhe sozinho.</p>
+      <Modal open={escolhendo} onClose={() => setEscolhendo(false)} title={opcoes.length > 1 ? 'Qual matrícula pedir?' : 'Pedir certidão pelo ONR'} size="md">
+        {opcoes.length > 1 ? (
+          <p className="mb-3 text-xs text-slate-600">O documento do imóvel traz mais de uma matrícula. Escolha a da certidão que vai ser pedida ({pode?.cidade}/{pode?.uf}) — o CRM não escolhe sozinho.</p>
+        ) : (
+          <p className="mb-3 text-xs text-slate-600">Certidão da matrícula <b>{pode?.matricula}</b> ({pode?.cidade}/{pode?.uf}). A extensão faz o pedido no RI Digital (em torno de R$ 40 a R$ 100). Só peça com o OK do cliente.{pode?.jaTemCertidao ? ' ATENÇÃO: o card já tem uma certidão de ônus/matrícula enviada pelo cliente.' : ''}</p>
+        )}
         <div className="space-y-2">
-          {opcoes.map((o) => (
+          {opcoes.length > 1 && opcoes.map((o) => (
             <label key={o.matricula} className={`flex cursor-pointer items-start gap-2 rounded-md border p-2.5 text-xs ${escolhida === o.matricula ? 'border-blue-500 bg-blue-50' : 'border-slate-200 hover:bg-slate-50'}`}>
               <input type="radio" name="matricula-certidao" className="mt-0.5" checked={escolhida === o.matricula} onChange={() => setEscolhida(o.matricula)} />
               <span>
@@ -144,9 +148,13 @@ export function LeadCertidoes({ leadId }: { leadId: string }) {
             </label>
           ))}
         </div>
+        <label className="mt-3 flex cursor-pointer items-start gap-2 rounded-md bg-slate-50 p-2.5 text-xs text-slate-700">
+          <input type="checkbox" className="mt-0.5" checked={pixComigo} onChange={(e) => setPixComigo(e.target.checked)} />
+          <span><span className="block font-semibold">O PIX fica comigo (não mandar ao cliente)</span><span className="block text-slate-500">Quando o portal gerar o PIX, aparece o botão "Copiar PIX" no pedido, aqui no card. Desmarcado, o PIX vai direto pro cliente pelo WhatsApp.</span></span>
+        </label>
         <div className="mt-4 flex justify-end gap-2">
           <button onClick={() => setEscolhendo(false)} className="rounded border border-slate-300 px-3 py-1.5 text-xs text-slate-600 hover:bg-slate-50">Cancelar</button>
-          <button onClick={pedirEscolhida} disabled={!escolhida || busy === 'pedir'} className="rounded bg-blue-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-blue-700 disabled:opacity-50">{busy === 'pedir' ? 'Pedindo…' : 'Pedir esta certidão'}</button>
+          <button onClick={pedirEscolhida} disabled={(opcoes.length > 1 && !escolhida) || busy === 'pedir'} className="rounded bg-blue-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-blue-700 disabled:opacity-50">{busy === 'pedir' ? 'Pedindo…' : opcoes.length > 1 ? 'Pedir esta certidão' : 'Pedir certidão'}</button>
         </div>
       </Modal>
       <div className="space-y-2">
@@ -163,6 +171,15 @@ export function LeadCertidoes({ leadId }: { leadId: string }) {
               <div className="mt-0.5 text-slate-500">{c.cartorio}/{c.uf}{c.protocolo ? ` · protocolo ${c.protocolo}` : ''}</div>
               {c.detail && <div className="mt-0.5 text-slate-400">{c.detail}</div>}
               <div className="mt-1.5 flex flex-wrap gap-2">
+                {waitingPay && (
+                  <button
+                    onClick={() => copiarPix(c)}
+                    disabled={busy === `pix-${c.id}`}
+                    className="inline-flex items-center gap-1 rounded bg-slate-800 px-2 py-1 text-[11px] font-medium text-white hover:bg-slate-900 disabled:opacity-50"
+                  >
+                    <Copy className="h-3 w-3" /> {busy === `pix-${c.id}` ? 'Copiando…' : `Copiar PIX${c.valorCents ? ` (R$ ${(c.valorCents / 100).toFixed(2).replace('.', ',')})` : ''}`}
+                  </button>
+                )}
                 {waitingPay && (
                   <button
                     onClick={() => confirmPaid(c)}
