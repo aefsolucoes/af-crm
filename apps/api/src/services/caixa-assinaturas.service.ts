@@ -21,7 +21,7 @@ export function chamar(nome: string): string {
 }
 
 /** Texto de cada página do PDF (pdf-parse, página a página). */
-async function paginasDoPdf(buf: Buffer): Promise<string[]> {
+export async function paginasDoPdf(buf: Buffer): Promise<string[]> {
   const pdfParse = require('pdf-parse') as (b: Buffer, o?: any) => Promise<{ text: string }>;
   const pags: string[] = [];
   await pdfParse(buf, { pagerender: async (pd: any) => { const tc = await pd.getTextContent(); const t = tc.items.map((i: any) => i.str).join(' '); pags.push(t); return t; } });

@@ -12,25 +12,78 @@ const norm = (s: unknown) => String(s ?? '').normalize('NFD').replace(/[̀-ͯ]/g
 const DATA = /^\d{2}\/\d{2}\/\d{4}$/;
 
 export type Pessoa = { nome: string; cpf: string; papel: 'COMPRADOR' | 'VENDEDOR'; emissaoId?: string | null; casado?: boolean };
-export type ArqPlano = { id: string; name: string; mimeType: string; size: number; path: string; createdTime: string };
+/** `real` = nome do arquivo no Drive quando `name` foi trocado pelo do formulário que ele é (o organizador renomeia). `oque`/`quem` = lido DENTRO do arquivo. */
+export type ArqPlano = { id: string; name: string; mimeType: string; size: number; path: string; createdTime: string; real?: string; oque?: string; quem?: string; motivo?: string };
 export type ItemPlano = { chave: string; cpf: string; pessoa: string; papel: string; categoria: string; tipo: string; noTipo: string; grupo: string; arquivos: { id: string; name: string; mimeType: string; size: number }[]; emissao: string | null; alertas: string[]; resultado?: string | null; erro?: string | null };
+/** O que é cada arquivo da pasta (Fabio 08/12: "grava o que é cada documento para o CRM"). SE_PEDIR = tem tipo no SIOPI, mas só entra com `opcionais`. */
+export type LinhaDoc = { id: string; arquivo: string; pasta: string; destino: 'VAI' | 'SE_PEDIR' | 'NAO_VAI' | 'NAO_SEI'; oque: string; quem: string; motivo?: string; chaves?: string[] };
 
-// Tipos do SIOPI (Novo Documento, 08/12). Proposta Nato Digital: dossiê do comprador (7609) e do vendedor (7611); estado civil do comprador e endereço não têm tipo no dossiê.
-type Regra = { grupo: string; re: RegExp; categoria: string; tipo: string; noTipo: string; casal?: boolean; pasta?: RegExp; soUltimo?: boolean };
+/* ── TIPOS DO SIOPI (lidos na tela Novo Documento em 08/12, proposta Nato Digital) ──
+ * Por PESSOA: dossiê do comprador 7609, do vendedor PF 7611. Estado civil do comprador e endereço não têm tipo no dossiê:
+ * usam as categorias gerais 16 e 249. Outros tipos do dossiê, que nascem na CAIXA e não na pasta: 10696 avaliação do tomador, 10704/10720 CONRES, 10714 parecer jurídico.
+ * Vendedor EMPRESA 7612 (a equipe anexa; a extensão só conhece participante com CPF): 10721 cartão CNPJ, 10722 certidão da junta, 10723 CRF do FGTS, 10724 documento
+ * constitutivo, 10725 identificação do representante. Fora do dossiê existem 92 CND trabalhista, 279 CND INSS e 7553 negativa do cadastro: só se a CAIXA cobrar.
+ * Na OPERAÇÃO (tabela "Operação", sem pessoa): MO30844 = 7742/10864, MO30595 = 7350/10414 e os opcionais de OPERACAO.
+ * "Documentos do Imóvel": NADA é anexado ali. A matrícula e o laudo entram sozinhos pela OS da vistoria. "Outros Documentos" só lista os substituídos/excluídos. */
+type Regra = { grupo: string; re: RegExp; categoria: string; tipo: string; noTipo: string; casal?: boolean; pasta?: RegExp; soUltimo?: boolean; opcional?: boolean };
 const ID_RE = /^(CNH|RG|CIN|IDENTIDADE|CARTEIRA (DE IDENTIDADE|NACIONAL|FUNCIONAL)|PASSAPORTE)\b/;
+const ASSINADOS = /FORMULARIOS ASSINADOS$/;
 const COMPRADOR: Regra[] = [
   { grupo: 'identidade', re: ID_RE, categoria: '7609', tipo: '10702', noTipo: 'Documento de identificacao proponente' },
-  { grupo: 'ficha', re: /^FICHA CADASTRAL CAIXA/, pasta: /FORMULARIOS ASSINADOS$/, categoria: '7609', tipo: '10703', noTipo: 'Ficha Cadastro', soUltimo: true },
-  { grupo: 'renda', re: /^(CONTRACHEQUE|HOLERITE|NOTA FISCAL|EXTRATO|PRO ?LABORE|DECORE|COMPROVANTE DE RENDA|EXTRATO DE BENEFICIO)/, categoria: '7609', tipo: '10699', noTipo: 'Comprovante de renda' },
+  { grupo: 'ficha', re: /^FICHA CADASTRAL CAIXA/, pasta: ASSINADOS, categoria: '7609', tipo: '10703', noTipo: 'Ficha Cadastro', soUltimo: true },
+  { grupo: 'renda', re: /^(CONTRACHEQUE|HOLERITE|NOTA FISCAL|EXTRATO(?! (DO |DE )?FGTS)|PRO ?LABORE|DECORE|COMPROVANTE DE RENDA|HISTORICO INSS)/, categoria: '7609', tipo: '10699', noTipo: 'Comprovante de renda' },
   { grupo: 'ir', re: /^(RECIBO )?(DO |DE )?(IMPOSTO DE RENDA|IRPF|DECLARACAO DE IMPOSTO)/, categoria: '7609', tipo: '10701', noTipo: 'Declaracao de Imposto de Renda PF' },
   { grupo: 'estado civil', re: /^CERTIDAO DE CASAMENTO/, categoria: '16', tipo: '58', noTipo: 'Cópia da certidão de casamento', casal: true },
+  { grupo: 'estado civil', re: /^AVERBACAO/, categoria: '16', tipo: '58', noTipo: 'Cópia da certidão de casamento' }, // verso da certidão (divórcio, óbito): junta com ela num PDF
   { grupo: 'estado civil', re: /^CERTIDAO DE NASCIMENTO/, categoria: '16', tipo: '57', noTipo: 'Cópia da certidão de nascimento' },
+  { grupo: 'estado civil', re: /^(ESCRITURA|CERTIDAO|DECLARACAO) (PUBLICA )?(DE )?UNIAO ESTAVEL/, categoria: '16', tipo: '11055', noTipo: 'União estável reconhecida em cartório', casal: true },
   { grupo: 'residência', re: /^COMPROVANTE DE (RESIDENCIA|ENDERECO)/, categoria: '249', tipo: '275', noTipo: 'Comprovante de Endereço' },
+  // Opcionais: a equipe pede em `opcionais`. Conta e cartão são contratados no Caixa Aqui; FGTS só quando entra na compra.
+  { grupo: 'conta', re: /^PROPOSTA ABERTURA DE CONTA/, pasta: ASSINADOS, categoria: '7099', tipo: '10144', noTipo: 'Formulário Conta Corrente assinado', soUltimo: true, opcional: true },
+  { grupo: 'cartão', re: /^PROPOSTA CARTAO DE CREDITO/, pasta: ASSINADOS, categoria: '7098', tipo: '10143', noTipo: 'Formulário Cartão de Crédito assinado', soUltimo: true, opcional: true },
+  { grupo: 'ctps', re: /^CTPS\b/, categoria: '7717', tipo: '10835', noTipo: 'CTPS', opcional: true },
+  { grupo: 'seguro', re: /^(MO ?30\.?825|PROPOSTA (DE )?SEGURO)/, categoria: '8103', tipo: '11480', noTipo: 'Proposta de seguro habitacional (MO30825)', opcional: true },
+  { grupo: 'fgts', re: /^(DAMP|MO ?29300)/, categoria: '7609', tipo: '10700', noTipo: 'DAMP Eletrônico/MO29300', opcional: true },
+  { grupo: 'fgts', re: /^AUTORIZACAO (DE )?(MOVIMENTACAO|FGTS|SAQUE)/, categoria: '7609', tipo: '10695', noTipo: 'Autorização de movimentação da conta vinculada FGTS', opcional: true },
 ];
 const VENDEDOR: Regra[] = [
   { grupo: 'identidade', re: ID_RE, categoria: '7611', tipo: '10718', noTipo: 'Documento identificacao vendedor PF' },
-  { grupo: 'estado civil', re: /^CERTIDAO DE (CASAMENTO|NASCIMENTO)/, categoria: '7611', tipo: '10715', noTipo: 'Comprovante de estado civil e regime de bens', casal: true },
-  { grupo: 'pacto', re: /^(PACTO|ESCRITURA DE PACTO)/, categoria: '7611', tipo: '10719', noTipo: 'Pacto Antenupcial dos Vendedores', casal: true },
+  { grupo: 'estado civil', re: /^CERTIDAO DE CASAMENTO|^(ESCRITURA|CERTIDAO|DECLARACAO) (PUBLICA )?(DE )?UNIAO ESTAVEL/, categoria: '7611', tipo: '10715', noTipo: 'Comprovante de estado civil e regime de bens', casal: true },
+  { grupo: 'estado civil', re: /^(CERTIDAO DE NASCIMENTO|AVERBACAO)/, categoria: '7611', tipo: '10715', noTipo: 'Comprovante de estado civil e regime de bens' },
+  { grupo: 'pacto', re: /^(PACTO|ESCRITURA (PUBLICA )?(DE )?PACTO)/, categoria: '7611', tipo: '10719', noTipo: 'Pacto Antenupcial dos Vendedores', casal: true },
+  { grupo: 'descendentes', re: /^DECLARACAO (DE )?(CONSENTIMENTO|ANUENCIA)/, categoria: '7611', tipo: '10716', noTipo: 'Declaração de consentimento e anuência dos descendentes' },
+  { grupo: 'herdeiros', re: /^DECLARACAO .*HERDEIROS/, categoria: '7611', tipo: '10717', noTipo: 'Declaração do vendedor com informação dos herdeiros' },
+];
+const OPERACAO: Regra[] = [
+  { grupo: 'mo30844', re: /^MO ?30\.?844/, pasta: ASSINADOS, categoria: '7742', tipo: '10864', noTipo: 'MO30844 - Formulário Cliente Habitação', soUltimo: true },
+  { grupo: 'mo30595', re: /^MO ?30\.?595/, pasta: ASSINADOS, categoria: '7350', tipo: '10414', noTipo: 'Declaração - Autenticidade - MO 30.595', soUltimo: true },
+  // Têm tipo, mas a tela não exige: entram só quando a equipe pede (certidão mais nova que a da vistoria, por exemplo).
+  { grupo: 'certidão de ônus', re: /^CERTIDAO (DE )?ONUS/, categoria: '2031', tipo: '5031', noTipo: 'Certidão de Ônus', soUltimo: true, opcional: true },
+  { grupo: 'matrícula', re: /^(MATRICULA|CERTIDAO (DE )?(INTEIRO TEOR|MATRICULA))/, categoria: '2149', tipo: '10077', noTipo: 'Certidão Atualizada de Inteiro Teor', soUltimo: true, opcional: true },
+  { grupo: 'cnd iptu', re: /^CND IPTU/, categoria: '7677', tipo: '10794', noTipo: 'CND Municipal', soUltimo: true, opcional: true },
+  { grupo: 'dps', re: /^(DPS|DECLARACAO (PESSOAL )?(DE )?SAUDE)/, categoria: '2069', tipo: '5069', noTipo: 'DPS Seguradora', opcional: true },
+  { grupo: 'termo sbpe', re: /^TERMO (DE )?CIENCIA/, categoria: '7133', tipo: '10181', noTipo: 'Termo de Ciência SBPE', soUltimo: true, opcional: true },
+  { grupo: 'recursos próprios', re: /^DECLARACAO (DE )?ORIGEM/, categoria: '7130', tipo: '10178', noTipo: 'Declaração de origem de recursos próprios', soUltimo: true, opcional: true },
+  { grupo: 'débito em conta', re: /^AUTORIZACAO (PARA |DE )?DEBITO/, categoria: '7132', tipo: '10180', noTipo: 'Autorização para débito em conta', soUltimo: true, opcional: true },
+];
+const POR_QUE: Record<string, string> = { conta: 'a conta é aberta no Caixa Aqui', cartão: 'o cartão é contratado no Caixa Aqui', fgts: 'só com FGTS na compra', matrícula: 'a da vistoria já entra sozinha pela OS', 'certidão de ônus': 'a da vistoria já entra sozinha pela OS' };
+
+// O que NÃO é anexado nos Documentos da proposta, e por quê. A ordem importa: a primeira que casar vale.
+const NAO_VAI: { re: RegExp; pasta?: RegExp; oque: string; motivo: string }[] = [
+  { pasta: /^FORMULARIOS$/, re: /^FICHA CADASTRAL CAIXA/, oque: 'Ficha cadastral sem assinatura', motivo: 'vai a assinada' },
+  { pasta: /^FORMULARIOS$/, re: /^MO ?30\.?844/, oque: 'MO30844 (forma de pagamento) sem assinatura', motivo: 'só vai assinado' },
+  { pasta: /^FORMULARIOS$/, re: /^MO ?30\.?595/, oque: 'MO30595 (autenticidade) sem assinatura', motivo: 'só vai assinado' },
+  { pasta: /^FORMULARIOS$/, re: /^PROPOSTA (ABERTURA DE CONTA|CARTAO DE CREDITO) CAIXA/, oque: 'Proposta da conta/cartão sem assinatura', motivo: 'original pra assinar' },
+  { re: /^LAUDO VISTORIA CAIXA/, oque: 'Laudo da vistoria da CAIXA', motivo: 'já entra sozinho pela OS da vistoria' },
+  { re: /^BOLETO TAXA VISTORIA CAIXA/, oque: 'Boleto da taxa da vistoria', motivo: 'só pagamento' },
+  { re: /^(CAPA|GUIA|NOTIFICACAO) IPTU|^CERTIDAO DE CADASTRO IMOBILIARIO/, oque: 'IPTU/cadastro do imóvel na prefeitura', motivo: 'não tem tipo na proposta; a certidão que vale é a CND IPTU' },
+  { re: /^(CERTIDOES? NEGATIVAS?|CND (FEDERAL|FAZENDA)|CNDT|CERTIDAO (JUSTICA|CIVEL|CRIMINAL|TRABALHISTA|NEGATIVA))/, oque: 'Certidões negativas da pessoa', motivo: 'fora do dossiê da CAIXA, só se ela cobrar' },
+  { re: /^CPF\b/, oque: 'CPF', motivo: 'o documento de identificação já vale' },
+  { re: /^EXTRATO (DO |DE )?FGTS/, oque: 'Extrato do FGTS', motivo: 'com FGTS na compra vai o DAMP, não o extrato' },
+  { re: /^(CONTRATO SOCIAL|CARTAO CNPJ|DEFIS|PGDAS)/, oque: 'Documento da empresa', motivo: 'só no dossiê de vendedor empresa, que a equipe anexa' },
+  { re: /^(SALDO DEVEDOR|DESCRITIVO DA PARCELA)/, oque: 'Saldo/parcelas do financiamento atual', motivo: 'só serve pro cálculo' },
+  { re: /^(SIMULACAO|EVOLUCAO)/, oque: 'Simulação', motivo: 'só do cliente' },
+  { re: /^DECLARACAO .*(PRIMEIRA|1A?) AQUISICAO/, oque: 'Declaração de 1ª aquisição', motivo: 'vai pro cartório' },
 ];
 
 /** De quem é o arquivo, pelo nome ("CNH JOAO PEDRO.pdf"): os dois primeiros nomes; só o primeiro quando ninguém mais do grupo o tem. Pura. */
@@ -43,37 +96,67 @@ export function donoDoArquivo(nomeArquivo: string, pessoas: Pessoa[]): Pessoa | 
   return um.length === 1 && pessoas.filter((p) => partes(p)[0] === partes(um[0])[0]).length === 1 ? um[0] : null;
 }
 
-/** Plano dos documentos pela lista da pasta do Drive. Pura. */
-export function planoDeDocumentos(arquivos: ArqPlano[], pessoas: Pessoa[]): { itens: ItemPlano[]; faltando: string[]; fora: string[] } {
-  const itens: ItemPlano[] = []; const usados = new Set<string>();
-  const validos = arquivos.filter((a) => /^(application\/pdf|image\/(jpeg|png))$/i.test(a.mimeType) && !/ANTIGO/.test(norm(a.path)) && !/^ANTIGO\b/.test(norm(a.name))).sort((a, b) => a.createdTime.localeCompare(b.createdTime));
-  for (const papel of ['COMPRADOR', 'VENDEDOR'] as const) {
-    const grupo = pessoas.filter((p) => p.papel === papel);
-    const pasta = papel === 'COMPRADOR' ? /^COMPRADOR/ : /^VENDEDOR/;
-    for (const r of papel === 'COMPRADOR' ? COMPRADOR : VENDEDOR) {
-      for (const a of validos.filter((x) => (r.pasta || pasta).test(norm(x.path)) && r.re.test(norm(x.name)))) {
-        const dono = donoDoArquivo(a.name, grupo) || (r.casal && grupo.length === 2 ? grupo[0] : grupo.length === 1 ? grupo[0] : null);
-        if (!dono) continue;
-        usados.add(a.id);
-        // Certidão de casamento vale pros dois do casal.
-        for (const p of r.casal && /CASAMENTO|PACTO/.test(norm(a.name)) && grupo.length === 2 ? grupo : [dono]) {
-          const chave = `${p.cpf.slice(0, 3)}${p.cpf.slice(9)}-${r.tipo}`;
-          const f = { id: a.id, name: a.name, mimeType: a.mimeType, size: a.size };
-          const ja = itens.find((x) => x.chave === chave);
-          if (ja) { if (r.soUltimo) ja.arquivos = [f]; else ja.arquivos.push(f); } else itens.push({ chave, cpf: p.cpf, pessoa: p.nome, papel, categoria: r.categoria, tipo: r.tipo, noTipo: r.noTipo, grupo: r.grupo, arquivos: [f], emissao: null, alertas: [] });
-        }
-      }
-    }
-  }
+const FORMATO = /^(application\/pdf|image\/(jpeg|png))$/i;
+const curto = (p: Pessoa) => { const x = p.nome.split(' '); return x.slice(0, /^(JOAO|JOSE|MARIA|ANA|LUIZ|LUIS|ROSA)$/.test(norm(x[0])) ? 2 : 1).join(' '); };
+
+function oQueFalta(itens: ItemPlano[], pessoas: Pessoa[]): string[] {
   const faltando: string[] = [];
   for (const p of pessoas) for (const g of p.papel === 'COMPRADOR' ? ['identidade', 'ficha', 'estado civil'] : ['identidade', 'estado civil']) {
     if (!itens.some((i) => i.cpf === p.cpf && i.grupo === g)) faltando.push(`${g === 'ficha' ? 'ficha cadastral assinada' : g} de ${p.nome}`);
   }
   if (!itens.some((i) => i.papel === 'COMPRADOR' && (i.grupo === 'renda' || i.grupo === 'ir'))) faltando.push('comprovante de renda dos compradores');
   if (!itens.some((i) => i.grupo === 'residência')) faltando.push('comprovante de residência dos compradores');
+  if (!itens.some((i) => i.grupo === 'mo30844')) faltando.push('MO30844 (forma de pagamento) assinado pelos compradores');
+  return faltando;
+}
+
+/** Plano dos documentos pela lista da pasta do Drive e o que é CADA arquivo dela. `opcionais` = grupos que a equipe pediu ("cnd iptu", "matrícula", "fgts"…). Pura. */
+export function planoDeDocumentos(arquivos: ArqPlano[], pessoas: Pessoa[], opcionais: string[] = []): { itens: ItemPlano[]; faltando: string[]; lista: LinhaDoc[]; antigos: number } {
+  const itens: ItemPlano[] = []; const lista: LinhaDoc[] = [];
+  const antigo = (a: ArqPlano) => /ANTIGO/.test(norm(a.path)) || /^ANTIGO\b/.test(norm(a.name));
+  const pedidos = opcionais.map(norm);
+  for (const a of arquivos.filter((x) => !antigo(x)).sort((x, y) => x.createdTime.localeCompare(y.createdTime))) {
+    const n = norm(a.name); const pasta = norm(a.path); const casa = (r: { re: RegExp; pasta?: RegExp }) => r.re.test(n) && (!r.pasta || r.pasta.test(pasta));
+    const linha = { id: a.id, arquivo: a.real || a.name, pasta: a.path || 'raiz' };
+    const papel = /^VENDEDOR/.test(pasta) ? 'VENDEDOR' : /^COMPRADOR/.test(pasta) || ASSINADOS.test(pasta) ? 'COMPRADOR' : null;
+    const grupo = papel ? pessoas.filter((p) => p.papel === papel) : pessoas;
+    const dono = donoDoArquivo(a.name, grupo);
+    const quem = a.quem || (dono ? curto(dono) : '');
+    // Lido dentro do arquivo: cópia de formulário que não é a que vale.
+    if (a.oque) { lista.push({ ...linha, destino: 'NAO_VAI', oque: a.oque, quem, motivo: a.motivo }); continue; }
+    const daPessoa = papel ? (papel === 'COMPRADOR' ? COMPRADOR : VENDEDOR).find((r) => casa(r) && (r.pasta || !ASSINADOS.test(pasta))) : undefined;
+    const r = daPessoa || OPERACAO.find(casa);
+    if (!r) {
+      const x = NAO_VAI.find(casa);
+      lista.push(x ? { ...linha, destino: 'NAO_VAI', oque: x.oque, quem: quem || (/^IMOVEL/.test(pasta) ? 'imóvel' : ''), motivo: x.motivo } : { ...linha, destino: 'NAO_SEI', oque: 'não sei o que é', quem });
+      continue;
+    }
+    if (r.opcional && !pedidos.includes(norm(r.grupo))) { lista.push({ ...linha, destino: 'SE_PEDIR', oque: `${r.noTipo} (${r.categoria}/${r.tipo})`, quem: quem || (daPessoa ? '' : 'imóvel'), motivo: POR_QUE[r.grupo] || 'só se a CAIXA pedir' }); continue; }
+    // Certidão de casamento/pacto vale pros dois do casal (a leitura tira quem não está nela).
+    const deDois = !!r.casal && grupo.length === 2;
+    const ps = !daPessoa ? [null] : deDois ? grupo : dono ? [dono] : grupo.length === 1 ? grupo : [];
+    if (!ps.length) { lista.push({ ...linha, destino: 'NAO_SEI', oque: `${r.noTipo}, mas não sei de quem é`, quem: '' }); continue; }
+    if (!FORMATO.test(a.mimeType)) { lista.push({ ...linha, destino: 'NAO_VAI', oque: r.noTipo, quem, motivo: 'o arquivo não é PDF, JPG nem PNG: converter' }); continue; }
+    const f = { id: a.id, name: linha.arquivo, mimeType: a.mimeType, size: a.size }; const chaves: string[] = [];
+    for (const p of ps) {
+      const chave = `${p ? `${p.cpf.slice(0, 3)}${p.cpf.slice(9)}` : 'op'}-${r.tipo}`; chaves.push(chave);
+      const ja = itens.find((x) => x.chave === chave);
+      if (!ja) { itens.push({ chave, cpf: p?.cpf || '', pessoa: p?.nome || 'Operação', papel: p ? p.papel : 'OPERACAO', categoria: r.categoria, tipo: r.tipo, noTipo: r.noTipo, grupo: r.grupo, arquivos: [f], emissao: null, alertas: [] }); continue; }
+      if (!r.soUltimo) { ja.arquivos.push(f); continue; }
+      for (const v of lista.filter((l) => l.chaves?.includes(chave))) { v.destino = 'NAO_VAI'; v.motivo = 'tem uma mais nova na pasta'; delete v.chaves; }
+      ja.arquivos = [f];
+    }
+    lista.push({ ...linha, destino: 'VAI', oque: `${r.noTipo} (${r.categoria}/${r.tipo})`, quem: daPessoa ? ps.map((p) => curto(p!)).join(' e ') : r.opcional ? quem || 'imóvel' : pessoas.filter((p) => p.papel === 'COMPRADOR').map(curto).join(' e '), chaves });
+  }
   for (const i of itens) { const kb = Math.round(i.arquivos.reduce((s, f) => s + f.size, 0) / 1024); if (kb > MAX_KB) i.alertas.push(`${kb} KB: passa do limite de ${MAX_KB} KB do SIOPI`); }
-  const fora = validos.filter((a) => !usados.has(a.id) && /^(COMPRADOR|VENDEDOR|FORMULARIOS > FORMULARIOS ASSINADOS)/.test(norm(a.path))).map((a) => a.name);
-  return { itens, faltando, fora };
+  return { itens, faltando: oQueFalta(itens, pessoas), lista, antigos: arquivos.filter(antigo).length };
+}
+
+const TITULOS: [LinhaDoc['destino'], string][] = [['VAI', '📤 VAI PRO SIOPI'], ['SE_PEDIR', '📁 SÓ SE A CAIXA PEDIR'], ['NAO_VAI', '🚫 NÃO VAI'], ['NAO_SEI', '❓ NÃO SEI O QUE É']];
+/** Texto da nota: arquivo → o que é → de quem, por destino. `status` = resultado da conferência por chave. Pura. */
+export function textoDaLista(lista: LinhaDoc[], antigos: number, status: (chaves: string[]) => string): string {
+  const blocos = TITULOS.map(([d, t]) => { const ls = lista.filter((l) => l.destino === d); return ls.length ? `${t}\n${ls.map((l) => `• ${l.arquivo} → ${l.oque}${l.quem ? ` → ${l.quem}` : ''}${l.motivo ? ` (${l.motivo})` : ''}${l.chaves ? status(l.chaves) : ''}`).join('\n')}` : ''; }).filter(Boolean);
+  return `O que é cada arquivo da pasta (arquivo → o que é → de quem):\n\n${blocos.join('\n\n')}${antigos ? `\n\n${antigos} arquivo(s) antigo(s), já trocados, ficaram de fora.` : ''}`;
 }
 
 /** Compradores e vendedores da proposta, com a emissão da identidade que a ficha já tem. */
@@ -84,11 +167,11 @@ export function pessoasDosDocumentos(cf: Cf): Pessoa[] {
   return [...cc.participantesDa(cf).map(mk('COMPRADOR')), ...vendedoresDaFicha(cf).map(mk('VENDEDOR'))].filter((p) => p.cpf.length === 11 && p.nome).filter((p, i, a) => a.findIndex((q) => q.cpf === p.cpf) === i);
 }
 
-const SYSTEM = `Você lê UM documento de um processo de financiamento imobiliário e devolve só um JSON: {"dataEmissao":"dd/mm/aaaa" ou null,"titulares":["NOME COMPLETO"],"legivel":true|false}.
+const SYSTEM = `Você lê UM documento de um processo de financiamento imobiliário e devolve só um JSON: {"dataEmissao":"dd/mm/aaaa" ou null,"titulares":["NOME COMPLETO"],"legivel":true|false,"oque":"o que é, em até 8 palavras, sem números de documento ou conta"}.
 dataEmissao = a data em que ESTE documento foi emitido: CNH/RG/CIN = data de emissão/expedição (nunca nascimento, validade ou 1ª habilitação); certidão de casamento/nascimento = a data em que a certidão foi expedida pelo cartório (no fim, perto da assinatura), nunca a do casamento; contracheque = data de pagamento/emissão impressa ou, sem ela, o último dia do mês de referência; nota fiscal = data de emissão; imposto de renda = data da entrega/transmissão do recibo; conta de consumo = data de emissão; formulário assinado = data da assinatura. Não achou escrita no documento = null: nunca deduza nem invente.
 titulares = de quem é o documento (certidão de casamento: os dois cônjuges). legivel = false quando não dá pra ler.`;
 
-async function lerDocumento(accountId: string, f: { id: string; mimeType: string }): Promise<{ dataEmissao: string | null; titulares: string[]; legivel: boolean } | null> {
+async function lerDocumento(accountId: string, f: { id: string; mimeType: string }): Promise<{ dataEmissao: string | null; titulares: string[]; legivel: boolean; oque: string } | null> {
   const apiKey = process.env.ANTHROPIC_API_KEY;
   if (!apiKey) return null;
   const google = await import('./google.service');
@@ -101,27 +184,69 @@ async function lerDocumento(accountId: string, f: { id: string; mimeType: string
     const j = (await res.json()) as { content: { type: string; text?: string }[] };
     try {
       const o = JSON.parse((j.content?.find((b) => b.type === 'text')?.text || '').match(/\{[\s\S]*\}/)?.[0] || '');
-      return { dataEmissao: DATA.test(String(o.dataEmissao || '')) ? o.dataEmissao : null, titulares: Array.isArray(o.titulares) ? o.titulares.map(String).slice(0, 4) : [], legivel: o.legivel !== false };
+      return { dataEmissao: DATA.test(String(o.dataEmissao || '')) ? o.dataEmissao : null, titulares: Array.isArray(o.titulares) ? o.titulares.map(String).slice(0, 4) : [], legivel: o.legivel !== false, oque: String(o.oque || '').replace(/\d{4,}/g, '…').slice(0, 80) };
     } catch { /* JSON cortado: tenta de novo */ }
   }
   return null;
 }
 
 const ord = (d: string) => d.split('/').reverse().join('');
+/** Formulário da CAIXA reconhecido por DENTRO (texto + assinatura do gov.br): o organizador troca o nome (Fernanda 26/11: a ficha assinada virou "AUTORIZACAO SCR BACEN …" em
+ *  COMPRADOR). Vale como assinado pelo id guardado na conferência da assinatura ou, sem cópia guardada, com a assinatura de todos que precisam. Outra cópia = só diz o que é. */
+async function reconhecerFormularios(accountId: string, cf: Cf, lista: ArqPlano[], pessoas: Pessoa[]): Promise<ArqPlano[]> {
+  const { paginasDoPdf, qualFormulario, assinaturasComPagina, assinou } = await import('./caixa-assinaturas.service');
+  const google = await import('./google.service');
+  const guardados = (cf._caixaAssinaturas?.assinados || {}) as Record<string, any>;
+  const porId = new Map(Object.values(guardados).filter((a) => a?.arquivoId && a?.nome).map((a) => [String(a.arquivoId), String(a.nome)]));
+  const compradores = pessoas.filter((p) => p.papel === 'COMPRADOR');
+  const temGuardado = (chave: string, p?: Pessoa) => Object.entries(guardados).some(([k, v]) => k.split(':')[0] === chave && lista.some((x) => x.id === v?.arquivoId) && (!p || norm(v?.nome).includes(norm(p.nome))));
+  const TITULO: Record<string, string> = { ficha: 'Ficha cadastral CAIXA', conta: 'Proposta de abertura de conta', cartao: 'Proposta do cartão de crédito', mo30844: 'MO30844 (forma de pagamento)' };
+  const ASSINADO = 'FORMULARIOS > FORMULARIOS ASSINADOS';
+  return Promise.all(lista.map(async (a): Promise<ArqPlano> => {
+    if (porId.has(a.id)) return { ...a, name: porId.get(a.id)!, real: a.name, path: ASSINADO };
+    const n = norm(a.name);
+    if (a.mimeType !== 'application/pdf' || !/^COMPRADOR/.test(norm(a.path)) || !/^(AUTORIZACAO|CADASTRO|PROPOSTA|FICHA|FORMULARIO|MO ?30|DADOS CADASTRAIS|DOCUMENTO NAO)/.test(n)) return a;
+    try {
+      const buf = await google.downloadDriveFile(accountId, a.id, a.mimeType);
+      const q = qualFormulario((await paginasDoPdf(buf)).join(' '));
+      if (!q) return a;
+      const assin = await assinaturasComPagina(buf);
+      const p = q.chave === 'ficha' ? compradores.find((x) => x.cpf === q.cpf) : undefined;
+      const por = compradores.filter((x) => assinou(assin, x));
+      const precisam = q.chave === 'mo30844' ? compradores : p ? [p] : [];
+      if (precisam.length && precisam.every((x) => por.includes(x)) && !temGuardado(q.chave, p)) return { ...a, real: a.name, path: ASSINADO, name: q.chave === 'ficha' ? `FICHA CADASTRAL CAIXA - ${p!.nome}.pdf` : 'MO30844 AUTORIZACAO FORMA DE PAGAMENTO CAIXA.pdf', quem: precisam.map(curto).join(' e ') };
+      const todos = precisam.length > 0 && precisam.every((x) => por.includes(x));
+      return { ...a, oque: `${TITULO[q.chave]} — ${!assin.length ? 'sem assinatura digital' : `assinatura de ${por.map(curto).join(' e ') || 'outra pessoa'}`}`, quem: p ? curto(p) : por.map(curto).join(' e '), motivo: temGuardado(q.chave, p) ? 'cópia; vale a que o CRM já conferiu' : precisam.length && !todos ? 'só vai com a assinatura de todos' : 'conta e cartão são no Caixa Aqui' };
+    } catch (e: any) { console.error('[SIOPI documentos] formulário', a.name, e?.message); return a; }
+  }));
+}
+
 /** Monta o plano lendo a pasta e os documentos. `emissoes` = datas que a equipe informou (por chave), mandam em tudo. */
-export async function montarPlano(accountId: string, cf: Cf, emissoes: Record<string, string> = {}): Promise<{ itens: ItemPlano[]; faltando: string[]; fora: string[] }> {
+export async function montarPlano(accountId: string, cf: Cf, emissoes: Record<string, string> = {}, opcionais: string[] = []): Promise<ReturnType<typeof planoDeDocumentos>> {
   const { extractFolderId } = await import('./google.service');
   const { listar } = await import('./drive-de-fora.service');
   const pessoas = pessoasDosDocumentos(cf);
-  // Formulário assinado vale pelo id guardado na conferência da assinatura: o organizador de documentos pode ter tirado da pasta e trocado o nome (Fernanda 26/11: a ficha
-  // assinada virou "AUTORIZACAO SCR BACEN …" em COMPRADOR).
-  const assinados = new Map(Object.values((cf._caixaAssinaturas?.assinados || {}) as Record<string, any>).filter((a) => a?.arquivoId && a?.nome).map((a) => [String(a.arquivoId), String(a.nome)]));
-  const lista = (await listar(accountId, extractFolderId(String(cf.link_pasta_drive || '')))).map((a) => (assinados.has(a.id) ? { ...a, name: assinados.get(a.id)!, path: 'FORMULARIOS > FORMULARIOS ASSINADOS' } : a));
-  const plano = planoDeDocumentos(lista, pessoas);
+  const arquivos = await reconhecerFormularios(accountId, cf, await listar(accountId, extractFolderId(String(cf.link_pasta_drive || ''))), pessoas);
+  const plano = planoDeDocumentos(arquivos, pessoas, opcionais);
   const hoje = ord(new Date().toLocaleDateString('pt-BR', { timeZone: 'America/Sao_Paulo' }));
-  const arqs = [...new Map(plano.itens.flatMap((i) => i.arquivos).map((f) => [f.id, f])).values()];
+  // O que o CRM não conhece também é lido, só pra dar a pista na nota (nunca entra no plano).
+  const semRegra = plano.lista.filter((l) => l.destino === 'NAO_SEI').map((l) => ({ l, f: arquivos.find((a) => a.id === l.id)! })).filter((x) => FORMATO.test(x.f.mimeType)).slice(0, 12);
+  const arqs = [...new Map([...plano.itens.flatMap((i) => i.arquivos), ...semRegra.map((x) => x.f)].map((f) => [f.id, f])).values()];
   const lidos = new Map<string, Awaited<ReturnType<typeof lerDocumento>>>();
   for (let i = 0; i < arqs.length; i += 4) await Promise.all(arqs.slice(i, i + 4).map(async (f) => { lidos.set(f.id, await lerDocumento(accountId, f).catch((e) => { console.error('[SIOPI documentos]', f.name, e?.message); return null; })); }));
+  for (const { l, f } of semRegra) { const o = lidos.get(f.id); if (o?.oque) l.motivo = `pela leitura parece: ${o.oque}${o.titulares.length ? `, de ${o.titulares.join(' e ')}` : ''}`; }
+  // Certidão "do casal" que não traz a pessoa (compradores que não são casados entre si): sai dela.
+  const eDela = (titulares: string[], p: Pessoa) => titulares.some((t) => norm(t).split(' ')[0] === norm(p.nome).split(' ')[0]);
+  for (const linha of plano.lista.filter((x) => (x.chaves || []).length > 1)) {
+    const tit = lidos.get(linha.id)?.titulares || [];
+    const donos = plano.itens.filter((i) => linha.chaves!.includes(i.chave)).map((it) => ({ it, p: pessoas.find((x) => x.cpf === it.cpf)! }));
+    const dentro = donos.filter((d) => eDela(tit, d.p));
+    if (!dentro.length || dentro.length === donos.length) continue;
+    for (const { it } of donos.filter((d) => !dentro.includes(d))) it.arquivos = it.arquivos.filter((f) => f.id !== linha.id);
+    linha.chaves = dentro.map((d) => d.it.chave); linha.quem = dentro.map((d) => curto(d.p)).join(' e ');
+  }
+  plano.itens = plano.itens.filter((i) => i.arquivos.length);
+  plano.faltando = oQueFalta(plano.itens, pessoas);
   for (const it of plano.itens) {
     const ls = it.arquivos.map((f) => ({ f, l: lidos.get(f.id) || null }));
     const p = pessoas.find((x) => x.cpf === it.cpf);
@@ -133,7 +258,7 @@ export async function montarPlano(accountId: string, cf: Cf, emissoes: Record<st
     for (const { f, l } of ls) {
       if (!l) it.alertas.push(`não consegui ler ${f.name}`);
       else if (!l.legivel) it.alertas.push(`${f.name} está difícil de ler`);
-      else if (p && l.titulares.length && !l.titulares.some((t) => norm(t).split(' ')[0] === norm(p.nome).split(' ')[0])) it.alertas.push(`${f.name} parece ser de ${l.titulares.join(' e ')}`);
+      else if (p && l.titulares.length && !eDela(l.titulares, p)) it.alertas.push(`${f.name} parece ser de ${l.titulares.join(' e ')}`);
     }
   }
   return plano;

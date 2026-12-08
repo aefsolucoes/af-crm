@@ -62,11 +62,11 @@ router.post('/:leadId/participantes', requirePermission('funnel_manage'), async 
   res.json({ ok: true });
 });
 
-// Documentos (08/12): { } = monta o plano pela pasta e só confere; { salvar: true, autenticidade: 'ORIGINAL' | 'MO30595' } grava o plano conferido.
+// Documentos (08/12): { } = monta o plano pela pasta e só confere; { salvar: true, autenticidade: 'ORIGINAL' | 'MO30595' } grava o plano conferido; { opcionais: ['cnd iptu'] } confere também o que só vai se a CAIXA pedir.
 router.post('/:leadId/documentos', requirePermission('funnel_manage'), async (req: AuthRequest, res: Response) => {
   const quem = (await prisma.user.findUnique({ where: { id: req.user!.id }, select: { name: true } }))?.name || 'equipe';
   const b = req.body || {};
-  const erro = await pedirDocumentosSiopi(req.user!.accountId, req.params.leadId, quem, { salvar: b.salvar === true, autenticidade: b.autenticidade ? String(b.autenticidade) : undefined, emissoes: b.emissoes && typeof b.emissoes === 'object' ? b.emissoes : undefined, tirar: Array.isArray(b.tirar) ? b.tirar.map(String) : undefined }).catch((e) => e?.message || 'erro');
+  const erro = await pedirDocumentosSiopi(req.user!.accountId, req.params.leadId, quem, { salvar: b.salvar === true, autenticidade: b.autenticidade ? String(b.autenticidade) : undefined, emissoes: b.emissoes && typeof b.emissoes === 'object' ? b.emissoes : undefined, tirar: Array.isArray(b.tirar) ? b.tirar.map(String) : undefined, opcionais: Array.isArray(b.opcionais) ? b.opcionais.map(String) : undefined }).catch((e) => e?.message || 'erro');
   if (erro) return res.status(400).json({ error: erro });
   res.json({ ok: true });
 });

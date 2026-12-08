@@ -134,7 +134,7 @@ export async function proximaPropostaSiopi(accountId: string): Promise<any | nul
       const itens = ((dc.plano || []) as ItemPlano[]).filter((i) => !['SALVO', 'JA_TINHA'].includes(String(i.resultado || '')));
       if (!st.escolhida || !itens.length) { await salvarP(id, (x) => { x.status = 'ERRO'; x.erro = 'sem a proposta escolhida ou sem documento pra incluir'; x.fim = new Date().toISOString(); }); continue; }
       await salvarP(id, (x) => { x.status = 'RODANDO'; x.inicio = new Date().toISOString(); x.tentativas = (x.tentativas || 0) + 1; });
-      return { tipo: 'proposta', passo: 'documentos', leadId: id, leadName: l!.name, numero: st.escolhida, salvar: dc.salvar === true, autenticidade: dc.salvar === true ? dc.autenticidade : '', itens: itens.map((i) => ({ chave: i.chave, cpf: i.cpf, categoria: i.categoria, tipo: i.tipo, noTipo: i.noTipo, emissao: i.emissao || '', arquivo: `${i.noTipo} de ${i.pessoa.split(' ')[0]}` })) };
+      return { tipo: 'proposta', passo: 'documentos', leadId: id, leadName: l!.name, numero: st.escolhida, salvar: dc.salvar === true, autenticidade: dc.salvar === true ? dc.autenticidade : '', itens: itens.map((i) => ({ chave: i.chave, cpf: i.cpf, operacao: i.papel === 'OPERACAO', categoria: i.categoria, tipo: i.tipo, noTipo: i.noTipo, emissao: i.emissao || '', arquivo: `${i.noTipo} de ${i.pessoa.split(' ')[0]}` })) };
     }
     if (st.passo === 'imovel') {
       const cod = String(st.imovel?.codigo || cf._vistoriaCaixa?.codigoImovel || '').replace(/\D/g, '');
@@ -353,8 +353,12 @@ export async function pedirParticipantesSiopi(accountId: string, leadId: string,
 
 // ── ETAPAS DE 08/12 (Fabio: "precisamos finalizar a extensão"): situação, documentos, dados adicionais do imóvel, checklist e avaliação da operação. Sem `salvar` nada é gravado.
 const RESULTADO: Record<string, string> = { SALVO: '✅ incluído', JA_TINHA: '✅ já estava', CONFERIDO: '☑️ conferido (sem gravar)', ERRO: '⚠️ não foi' };
-/** Linha do documento no card (sem CPF). Pura. */
-export const linhaDoItem = (i: ItemPlano): string => `• ${i.pessoa.split(' ').slice(0, 2).join(' ')} — ${i.noTipo}: ${i.arquivos.map((a) => a.name).join(' + ')}; emissão ${i.emissao || '?'}${i.resultado ? ` — ${RESULTADO[i.resultado] || i.resultado}${i.erro ? `: ${i.erro}` : ''}` : ''}${i.alertas.length ? ` ⚠️ ${i.alertas.join('; ')}` : ''}`;
+/** Resultado da conferência dos itens de um arquivo da lista (sem CPF). Pura. */
+const statusDoArquivo = (pl: ItemPlano[]) => (chaves: string[]): string => {
+  const is = pl.filter((i) => chaves.includes(i.chave)); const u = (xs: string[]) => [...new Set(xs.filter(Boolean))].join('; ');
+  const alertas = u(is.flatMap((i) => i.alertas));
+  return is.length ? ` — emissão ${u(is.map((i) => i.emissao || '?'))}; ${u(is.map((i) => (i.resultado ? `${RESULTADO[i.resultado] || i.resultado}${i.erro ? `: ${i.erro}` : ''}` : 'na fila')))}${alertas ? ` ⚠️ ${alertas}` : ''}` : ' — tirado pela equipe';
+};
 
 async function reportEtapa0812(accountId: string, leadId: string, leadName: string, etapa: string, b: any, tela: any): Promise<void> {
   const ok = etapa !== 'ERRO';
@@ -381,7 +385,8 @@ async function reportEtapa0812(accountId: string, leadId: string, leadName: stri
     const pl = (x.documentos?.plano || []) as ItemPlano[]; const n = (k: string) => pl.filter((i) => i.resultado === k).length;
     curto = etapa === 'DOCUMENTOS_SALVOS' ? `${n('SALVO') + n('JA_TINHA')} de ${pl.length} documentos na proposta` : `${n('CONFERIDO') + n('JA_TINHA')} de ${pl.length} documentos conferidos (nada gravado)`;
     if (!ok) curto = `documentos: parou — ${b.erro || 'erro'}`;
-    txt = `${curto}.\n${pl.map(linhaDoItem).join('\n')}${(x.documentos?.faltando || []).length ? `\n\nFalta na pasta: ${x.documentos.faltando.join('; ')}` : ''}${etapa === 'DOCUMENTOS_CONFERIDOS' ? '\n\nPra gravar, a equipe escolhe a autenticidade: "Conferido com o original" ou "Cliente se responsabiliza (MO30595)".' : ''}`;
+    const { textoDaLista } = require('./siopi-documentos.service') as typeof import('./siopi-documentos.service');
+    txt = `${curto}.\n\n${textoDaLista(x.documentos?.lista || [], x.documentos?.antigos || 0, statusDoArquivo(pl))}${(x.documentos?.faltando || []).length ? `\n\nFalta na pasta: ${x.documentos.faltando.join('; ')}` : ''}${etapa === 'DOCUMENTOS_CONFERIDOS' ? '\n\nPra gravar, a equipe escolhe a autenticidade: "Conferido com o original" ou "Cliente se responsabiliza (MO30595)".' : ''}`;
   } else if (!ok) { curto = `${b.passo}: parou — ${b.erro || 'erro'}`; txt = `PAROU — ${b.erro || 'erro'}${av}${tela?.texto ? `\n\n${tela.texto.slice(0, 1500)}` : ''}`; }
   else if (b.passo === 'situacao') {
     const f = (r.fluxo || []) as { etapa: string; estado: string }[]; const de = (k: string) => f.filter((y) => y.estado === k).map((y) => y.etapa).join(', ') || '—';
@@ -420,7 +425,7 @@ export async function pedirEtapaSiopi(accountId: string, leadId: string, por: st
 }
 
 /** Documentos da proposta. Sem `salvar`: lê a pasta, monta o plano e a extensão confere tudo sem gravar. Com `salvar`: grava o plano JÁ conferido, com a autenticidade da equipe. */
-export async function pedirDocumentosSiopi(accountId: string, leadId: string, por: string, d: { salvar?: boolean; autenticidade?: string; emissoes?: Record<string, string>; tirar?: string[] } = {}): Promise<string | null> {
+export async function pedirDocumentosSiopi(accountId: string, leadId: string, por: string, d: { salvar?: boolean; autenticidade?: string; emissoes?: Record<string, string>; tirar?: string[]; opcionais?: string[] } = {}): Promise<string | null> {
   const l = await prisma.lead.findFirst({ where: { id: leadId, accountId }, select: { customFields: true } });
   if (!l) return 'Lead não encontrado';
   const cf = (l.customFields || {}) as Cf;
@@ -443,10 +448,10 @@ export async function pedirDocumentosSiopi(accountId: string, leadId: string, po
   await salvarP(leadId, (x) => { x.status = 'LENDO'; x.passo = 'documentos'; x.pedidoEm = new Date().toISOString(); x.por = por; delete x.inicio; });
   (async () => {
     const { montarPlano } = await import('./siopi-documentos.service');
-    const p = await montarPlano(accountId, cf, d.emissoes || {});
+    const p = await montarPlano(accountId, cf, d.emissoes || {}, d.opcionais || []);
     const antes = new Map(((st.documentos?.plano || []) as ItemPlano[]).filter((i) => i.resultado === 'SALVO').map((i) => [i.chave, i]));
     const plano = p.itens.filter((i) => !(d.tirar || []).includes(i.chave)).map((i) => (antes.has(i.chave) ? { ...i, resultado: 'SALVO' } : i));
-    await salvarP(leadId, (x) => { x.status = plano.length ? 'FILA' : 'ERRO'; if (!plano.length) x.erro = 'não achei documento na pasta'; x.pedidoEm = new Date().toISOString(); x.tentativas = 0; x.documentos = { plano, faltando: p.faltando, fora: p.fora, salvar: false, pedidoEm: new Date().toISOString(), por }; });
+    await salvarP(leadId, (x) => { x.status = plano.length ? 'FILA' : 'ERRO'; if (!plano.length) x.erro = 'não achei documento na pasta'; x.pedidoEm = new Date().toISOString(); x.tentativas = 0; x.documentos = { plano, faltando: p.faltando, lista: p.lista, antigos: p.antigos, salvar: false, pedidoEm: new Date().toISOString(), por }; });
   })().catch(async (e) => { await salvarP(leadId, (x) => { x.status = 'ERRO'; x.erro = `plano dos documentos: ${e?.message || e}`; }); });
   return null;
 }
