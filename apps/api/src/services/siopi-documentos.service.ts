@@ -113,7 +113,11 @@ export async function montarPlano(accountId: string, cf: Cf, emissoes: Record<st
   const { extractFolderId } = await import('./google.service');
   const { listar } = await import('./drive-de-fora.service');
   const pessoas = pessoasDosDocumentos(cf);
-  const plano = planoDeDocumentos(await listar(accountId, extractFolderId(String(cf.link_pasta_drive || ''))), pessoas);
+  // Formulário assinado vale pelo id guardado na conferência da assinatura: o organizador de documentos pode ter tirado da pasta e trocado o nome (Fernanda 26/11: a ficha
+  // assinada virou "AUTORIZACAO SCR BACEN …" em COMPRADOR).
+  const assinados = new Map(Object.values((cf._caixaAssinaturas?.assinados || {}) as Record<string, any>).filter((a) => a?.arquivoId && a?.nome).map((a) => [String(a.arquivoId), String(a.nome)]));
+  const lista = (await listar(accountId, extractFolderId(String(cf.link_pasta_drive || '')))).map((a) => (assinados.has(a.id) ? { ...a, name: assinados.get(a.id)!, path: 'FORMULARIOS > FORMULARIOS ASSINADOS' } : a));
+  const plano = planoDeDocumentos(lista, pessoas);
   const hoje = ord(new Date().toLocaleDateString('pt-BR', { timeZone: 'America/Sao_Paulo' }));
   const arqs = [...new Map(plano.itens.flatMap((i) => i.arquivos).map((f) => [f.id, f])).values()];
   const lidos = new Map<string, Awaited<ReturnType<typeof lerDocumento>>>();
