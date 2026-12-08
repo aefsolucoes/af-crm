@@ -171,7 +171,16 @@ const SYSTEM = `Você lê UM documento de um processo de financiamento imobiliá
 dataEmissao = a data em que ESTE documento foi emitido: CNH/RG/CIN = data de emissão/expedição (nunca nascimento, validade ou 1ª habilitação); certidão de casamento/nascimento = a data em que a certidão foi expedida pelo cartório (no fim, perto da assinatura), nunca a do casamento; contracheque = data de pagamento/emissão impressa ou, sem ela, o último dia do mês de referência; nota fiscal = data de emissão; imposto de renda = data da entrega/transmissão do recibo; conta de consumo = data de emissão; formulário assinado = data da assinatura. Não achou escrita no documento = null: nunca deduza nem invente.
 titulares = de quem é o documento (certidão de casamento: os dois cônjuges). legivel = false quando não dá pra ler.`;
 
-async function lerDocumento(accountId: string, f: { id: string; mimeType: string }): Promise<{ dataEmissao: string | null; titulares: string[]; legivel: boolean; oque: string } | null> {
+/** Dia da última assinatura digital do PDF (/M do dicionário da assinatura). Formulário assinado: vale ela, a IA confundia com a data impressa (Fernanda 08/12: 01/11 × 23/11). Pura. */
+export function dataDaAssinatura(buf: Buffer): string | null {
+  const s = buf.toString('latin1');
+  if (!s.includes('/ByteRange')) return null;
+  const d = [...s.matchAll(/\/M\s*\(D:(20\d{2})(\d{2})(\d{2})/g)].map((m) => `${m[1]}${m[2]}${m[3]}`).sort().pop();
+  return d ? `${d.slice(6)}/${d.slice(4, 6)}/${d.slice(0, 4)}` : null;
+}
+const FORMULARIOS = ['ficha', 'mo30844', 'mo30595', 'conta', 'cartão'];
+
+async function lerDocumento(accountId: string, f: { id: string; mimeType: string }, formulario = false): Promise<{ dataEmissao: string | null; titulares: string[]; legivel: boolean; oque: string } | null> {
   const apiKey = process.env.ANTHROPIC_API_KEY;
   if (!apiKey) return null;
   const google = await import('./google.service');
@@ -184,7 +193,7 @@ async function lerDocumento(accountId: string, f: { id: string; mimeType: string
     const j = (await res.json()) as { content: { type: string; text?: string }[] };
     try {
       const o = JSON.parse((j.content?.find((b) => b.type === 'text')?.text || '').match(/\{[\s\S]*\}/)?.[0] || '');
-      return { dataEmissao: DATA.test(String(o.dataEmissao || '')) ? o.dataEmissao : null, titulares: Array.isArray(o.titulares) ? o.titulares.map(String).slice(0, 4) : [], legivel: o.legivel !== false, oque: String(o.oque || '').replace(/\d{4,}/g, '…').slice(0, 80) };
+      return { dataEmissao: (formulario && dataDaAssinatura(buf)) || (DATA.test(String(o.dataEmissao || '')) ? o.dataEmissao : null), titulares: Array.isArray(o.titulares) ? o.titulares.map(String).slice(0, 4) : [], legivel: o.legivel !== false, oque: String(o.oque || '').replace(/\d{4,}/g, '…').slice(0, 80) };
     } catch { /* JSON cortado: tenta de novo */ }
   }
   return null;
@@ -233,7 +242,7 @@ export async function montarPlano(accountId: string, cf: Cf, emissoes: Record<st
   const semRegra = plano.lista.filter((l) => l.destino === 'NAO_SEI').map((l) => ({ l, f: arquivos.find((a) => a.id === l.id)! })).filter((x) => FORMATO.test(x.f.mimeType)).slice(0, 12);
   const arqs = [...new Map([...plano.itens.flatMap((i) => i.arquivos), ...semRegra.map((x) => x.f)].map((f) => [f.id, f])).values()];
   const lidos = new Map<string, Awaited<ReturnType<typeof lerDocumento>>>();
-  for (let i = 0; i < arqs.length; i += 4) await Promise.all(arqs.slice(i, i + 4).map(async (f) => { lidos.set(f.id, await lerDocumento(accountId, f).catch((e) => { console.error('[SIOPI documentos]', f.name, e?.message); return null; })); }));
+  for (let i = 0; i < arqs.length; i += 4) await Promise.all(arqs.slice(i, i + 4).map(async (f) => { lidos.set(f.id, await lerDocumento(accountId, f, plano.itens.some((i) => FORMULARIOS.includes(i.grupo) && i.arquivos.some((x) => x.id === f.id))).catch((e) => { console.error('[SIOPI documentos]', f.name, e?.message); return null; })); }));
   for (const { l, f } of semRegra) { const o = lidos.get(f.id); if (o?.oque) l.motivo = `pela leitura parece: ${o.oque}${o.titulares.length ? `, de ${o.titulares.join(' e ')}` : ''}`; }
   // Certidão "do casal" que não traz a pessoa (compradores que não são casados entre si): sai dela.
   const eDela = (titulares: string[], p: Pessoa) => titulares.some((t) => norm(t).split(' ')[0] === norm(p.nome).split(' ')[0]);
