@@ -26,6 +26,9 @@ interface LeadSidebarProps {
 const COMPACT_MAIN_KEYS = ['participante_1', 'falando_com', 'telefone_1', 'cpf_1'];
 
 const VINCULO_OPTS = ['CLT', 'Autônomo', 'Empresário', 'Aposentado', 'Servidor Público', 'Profissional Liberal', 'Outro'];
+// Estado civil (Fabio 09/12, Yngrid: "faz um campo no card, estado civil, a gente pode inserir ali ou o CRM lê nos documentos"): o que a equipe escolhe aqui
+// (estado_civil_N) manda no da ficha no cadastro da CAIXA; vazio, o campo mostra o que a ficha leu dos documentos. Só os estados que a lista da CAIXA tem.
+const ESTADO_CIVIL_OPTS = ['Solteiro(a)', 'Casado(a)', 'Divorciado(a)', 'Separado(a)', 'Viúvo(a)'];
 
 /** Campos fixos dos participantes (aba Principal). */
 const BUILTIN_MAIN_FIELDS: { key: string; label: string; type?: 'select'; options?: string[] }[] = [
@@ -40,6 +43,7 @@ const BUILTIN_MAIN_FIELDS: { key: string; label: string; type?: 'select'; option
   { key: 'nascimento_1',  label: 'Nascimento', type: undefined },
   // Gênero de cada participante (Fabio 06/11): vai pra ficha da CAIXA, Santander e Credimorar; vazio, o CRM preenche pela proposta do próprio participante ou pelo primeiro nome.
   { key: 'genero_1',      label: 'Gênero', type: 'select', options: ['Feminino', 'Masculino'] },
+  { key: 'estado_civil_1', label: 'Estado civil', type: 'select', options: ESTADO_CIVIL_OPTS },
   { key: 'renda_1',       label: 'Renda' },
   { key: 'email_1',       label: 'E-mail' },
   { key: 'vinculo_1',     label: 'Tipo de vínculo', type: 'select', options: VINCULO_OPTS },
@@ -49,6 +53,7 @@ const BUILTIN_MAIN_FIELDS: { key: string; label: string; type?: 'select'; option
   { key: 'cpf_2',         label: 'CPF 2' },
   { key: 'nascimento_2',  label: 'Nascimento 2' },
   { key: 'genero_2',      label: 'Gênero 2', type: 'select', options: ['Feminino', 'Masculino'] },
+  { key: 'estado_civil_2', label: 'Estado civil 2', type: 'select', options: ESTADO_CIVIL_OPTS },
   { key: 'renda_2',       label: 'Renda 2' },
   { key: 'email_2',       label: 'E-mail 2' },
   { key: 'vinculo_2',     label: 'Tipo de vínculo 2', type: 'select', options: VINCULO_OPTS },
@@ -220,6 +225,15 @@ export function LeadSidebar({ lead, onRefresh, className, compact = false }: Lea
   const [tagInput, setTagInput] = useState('');
 
   const queryClient = useQueryClient();
+
+  // Estado civil que a ficha de cadastro leu dos documentos (certidão de casamento/nascimento) — aparece no campo vazio "Estado civil".
+  const estadoCivilDaFicha = (key: string): string => {
+    const n = Number(/^estado_civil_(\d)$/.exec(key)?.[1]);
+    const ps = (lead.customFields as Record<string, any> | null)?._fichaCadastral?.participantes;
+    const p = n && Array.isArray(ps) ? ps.find((x: any) => Number(x?.ordem) === n) : null;
+    const v = String(p?.estadoCivil || '').trim();
+    return v ? v.charAt(0).toUpperCase() + v.slice(1).toLowerCase() : '';
+  };
 
   // ── Sincroniza estado local quando os dados do servidor chegam (refetch) ──
   const prevCustomFieldsRef = useRef(JSON.stringify(lead.customFields));
@@ -551,6 +565,10 @@ export function LeadSidebar({ lead, onRefresh, className, compact = false }: Lea
                               : key.includes('nascimento')
                               ? isoToBRDate(String(customValues[key]))
                               : String(customValues[key])}
+                          </span>
+                        : estadoCivilDaFicha(key)
+                        ? <span className="text-xs text-slate-600 text-right block" title="Lido dos documentos pela ficha de cadastro — escolha aqui pra trocar">
+                            {estadoCivilDaFicha(key)} <span className="text-[10px] text-slate-400">(documentos)</span>
                           </span>
                         : <span className="text-slate-300 text-xs">...</span>}
                     </button>

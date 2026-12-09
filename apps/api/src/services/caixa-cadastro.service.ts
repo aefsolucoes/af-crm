@@ -547,8 +547,10 @@ export async function cadastroAutomatico(accountId: string, leadId: string): Pro
   if (!avisar.length) return;
   await salvar(leadId, (x) => { x.faltaAvisada = { ...(x.faltaAvisada || {}), ...Object.fromEntries(avisar.map((p) => [p.ordem, new Date().toISOString()])) }; });
   const linhas = avisar.map((p) => `• ${p.nome || `${p.ordem}º participante`}: falta ${faltaParaCadastro(p).join(', ')}`);
-  await prisma.note.create({ data: { leadId, type: 'COMMENT', content: `🏦 Cadastro na CAIXA esperando a ficha completa (lida dos documentos da conversa/pasta):\n${linhas.join('\n')}\nQuando chegar o documento com o dado, a ficha é refeita e o cadastro sai sozinho.` } }).catch(() => {});
-  sendPushToAccount(accountId, { title: `🏦 ${l.name}: cadastro CAIXA esperando dado`, body: linhas.join(' ').slice(0, 160), leadId }).catch(() => {});
+  // Estado civil: a equipe escolhe no campo "Estado civil" do card (Fabio 09/12) e o cadastro sai sozinho na rodada seguinte.
+  const campoCivil = avisar.some((p) => faltaParaCadastro(p).some((f) => /estado civil/i.test(f))) ? ' Estado civil: dá pra escolher no campo "Estado civil" do card.' : '';
+  await prisma.note.create({ data: { leadId, type: 'COMMENT', content: `🏦 Cadastro na CAIXA esperando a ficha completa (lida dos documentos da conversa/pasta):\n${linhas.join('\n')}\nQuando chegar o documento com o dado, a ficha é refeita e o cadastro sai sozinho.${campoCivil}` } }).catch(() => {});
+  sendPushToAccount(accountId, { title: `🏦 ${l.name}: cadastro CAIXA esperando dado`, body: `${linhas.join(' ')}${campoCivil ? ' — campo "Estado civil" no card' : ''}`.slice(0, 160), leadId }).catch(() => {});
 }
 
 /** Conferência do cadastro (Fabio 29/10: "orientar o CRM para que ele faça a conferência dos dados"): a extensão manda o que ficou em cada campo da tela
