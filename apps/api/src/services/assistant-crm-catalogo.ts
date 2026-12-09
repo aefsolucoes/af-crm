@@ -182,6 +182,8 @@ export const FUNCOES: Funcao[] = [
   { id: 'siopi_imovel', m: 'POST', path: '/siopi-proposta/:leadId/imovel', desc: 'etapa Imóvel no SIOPI', aviso: EXT },
   { id: 'siopi_valores', m: 'POST', path: '/siopi-proposta/:leadId/valores', desc: 'etapa Valores no SIOPI', aviso: EXT },
   { id: 'siopi_participantes', m: 'POST', path: '/siopi-proposta/:leadId/participantes', desc: 'etapa Participantes no SIOPI', aviso: EXT },
+  { id: 'siopi_documentos', m: 'POST', path: '/siopi-proposta/:leadId/documentos', corpo: ['salvar', 'autenticidade', 'emissoes', 'tirar', 'opcionais'], desc: 'etapa Documentos no SIOPI: monta o Dossiê Digital (um PDF com tudo), salva na pasta do cliente e anexa na Operação', aviso: EXT },
+  { id: 'siopi_etapa', m: 'POST', path: '/siopi-proposta/:leadId/etapa/:passo', corpo: ['salvar', 'alterarEtapa', 'pendenciaJudicial', 'imovelFinanciado', 'novaData'], desc: 'outras etapas simples do SIOPI (passo: situacao, dadosAdicionais, checklist, avaliacao, dadosParticipantes)', aviso: EXT },
   // ── e-mail ──
   { id: 'email_caixas', m: 'GET', path: '/email/accounts', desc: 'caixas de e-mail' },
   { id: 'email_lista', m: 'GET', path: '/email/accounts/:accountEmailId/messages', query: ['folder', 'q', 'before'], desc: 'e-mails de uma caixa (folder, busca q)' },
