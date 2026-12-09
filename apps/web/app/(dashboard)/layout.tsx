@@ -7,6 +7,7 @@ import { ToastContainer } from '@/components/ui/toast';
 import { NotificationGhost } from '@/components/ui/notification-ghost';
 import { toast } from '@/components/ui/toast';
 import { GoogleDriveAlert } from '@/components/ui/google-drive-alert';
+import { CaixaCodigoAlert } from '@/components/ui/caixa-codigo-alert';
 import { WhatsAppAlertBanner } from '@/components/ui/whatsapp-alert-banner';
 import { ContractingLeadAlert } from '@/components/ui/contracting-lead-alert';
 import { VendaFuturaPrompt } from '@/components/lead/venda-futura-prompt';
@@ -162,6 +163,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
       {/* Aviso fantasma: notificação nova aparece uns segundos e fica na sineta (Suspense por causa do useSearchParams no export estático). */}
       <Suspense fallback={null}><NotificationGhost /></Suspense>
       <GoogleDriveAlert />
+      <CaixaCodigoAlert />
       <ContractingLeadAlert />
       <VendaFuturaPrompt />
       <IncomingCallRinger />

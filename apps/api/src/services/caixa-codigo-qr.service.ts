@@ -17,7 +17,7 @@ import { prisma } from '../lib/prisma';
 const dynamicImport = new Function('s', 'return import(s)') as (s: string) => Promise<any>;
 
 type Status = 'desconectado' | 'conectando' | 'qr' | 'conectado';
-interface Conexao { sock: any; qr: string | null; status: Status; numero: string | null; tentativas: number }
+interface Conexao { sock: any; qr: string | null; status: Status; numero: string | null; tentativas: number; encerrada?: boolean }
 const conexoes = new Map<string, Conexao>();
 const codigos: { accountId: string; codigo: string; em: number }[] = [];
 
@@ -120,7 +120,7 @@ async function iniciar(accountId: string, opts: { doBanco?: boolean } = {}): Pro
         const saiu = code === DisconnectReason?.loggedOut || code === 401 || code === 403;
         c.status = 'desconectado'; c.qr = null; c.sock = null;
         console.log(`[QR código CAIXA] fechou (status ${code})${saiu ? ' — sessão encerrada no celular' : ''}`);
-        if (saiu) { await apagarSessao(accountId); await avisarDesconectado(accountId, 'A sessão foi encerrada no celular'); return; }
+        if (saiu) { c.encerrada = true; await apagarSessao(accountId); await avisarDesconectado(accountId, 'A sessão foi encerrada no celular'); return; }
         await salvar(accountId, dir);
         // Reconecta sempre: 5 s nas primeiras vezes, depois 1 min, depois 5 min (nunca desiste — o código da CAIXA depende disso).
         const espera = c.tentativas < 5 ? 5000 : c.tentativas < 20 ? 60_000 : 300_000;
@@ -159,9 +159,13 @@ async function iniciar(accountId: string, opts: { doBanco?: boolean } = {}): Pro
 }
 
 export async function conectarQr(accountId: string) { await iniciar(accountId, { doBanco: true }); return statusQr(accountId); }
-export function statusQr(accountId: string): { status: Status; qr: string | null; numero: string | null } {
+/** `precisaQr` (Fabio 09/12: "sempre que o WhatsApp QR para receber o SMS deslogar, precisa aparecer um pop-up para mim"): o pop-up do CRM abre quando não está
+ *  conectado e não é só a reconexão rápida de uma queda (as 3 primeiras tentativas, ~15 s) — sessão encerrada no celular, nunca escaneado ou queda que não volta. */
+export function statusQr(accountId: string): { status: Status; qr: string | null; numero: string | null; precisaQr: boolean } {
   const c = conexoes.get(accountId);
-  return { status: c?.status || 'desconectado', qr: c?.qr || null, numero: c?.numero || null };
+  const status = c?.status || 'desconectado';
+  const reconectando = !!c && !c.encerrada && (status === 'conectando' || status === 'desconectado') && c.tentativas < 3;
+  return { status, qr: c?.qr || null, numero: c?.numero || null, precisaQr: status !== 'conectado' && !reconectando };
 }
 export async function desconectarQr(accountId: string): Promise<void> {
   const c = conexoes.get(accountId);
