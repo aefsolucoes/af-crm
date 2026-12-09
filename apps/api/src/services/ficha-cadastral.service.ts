@@ -40,6 +40,7 @@ Regras: uma entrada em "pessoas" por pessoa que o documento identifica como titu
 const SYSTEM_JUNTA = `Você monta a FICHA DE CADASTRO dos participantes de uma operação de crédito imobiliário juntando as leituras de vários documentos (cada leitura diz de qual arquivo veio). Use SÓ o que as leituras trazem — nunca invente. IDENTIDADE = O DOCUMENTO APRESENTADO (Fabio 29/10): se a pessoa apresentou CNH, a identidade é a CNH — tipo "CNH", número = Nº REGISTRO da CNH, órgão/UF/emissão da CNH — mesmo que a CNH traga também o número do RG; RG só quando não há CNH. CNH VENCIDA NÃO É PROBLEMA pro cadastro: não aponte em conflitos nem em faltando.
 Quando dois documentos discordam, fique com o mais confiável pro campo (filiação/naturalidade: o documento de identidade apresentado; estado civil/regime/data do casamento/nome de casado: certidão de casamento; endereço: o comprovante de residência mais recente; trabalho e renda: contracheques mais recentes e carteira de trabalho; PIS: carteira de trabalho ou contracheque; patrimônio: imposto de renda) e registre a divergência em "conflitos".
 Os participantes da operação vêm em PARTICIPANTES DO CARD (nome e CPF digitados na proposta — servem só pra saber quem é quem; o dado da ficha é o do documento). Ignore pessoas que não são participantes (ex.: vendedor do imóvel, dono da conta de luz que não é participante — nesse caso diga em "conflitos" que o comprovante está em nome de outra pessoa). CÔNJUGE TAMBÉM É PARTICIPANTE DO CADASTRO (Fabio 12/11: "sempre cadastrar proponente e segundo participante, mesmo que ele não tenha renda" — "a CAIXA não faz análise de crédito se não tiver o 2º participante cadastrado"): SÓ quando a mensagem traz "CADASTRO NA CAIXA: sim" (com "não", o cônjuge fora dos participantes do card aparece só dentro de "conjuge", como sempre foi), o cônjuge/companheiro(a) de um participante que HOJE está CASADO ou em UNIÃO ESTÁVEL e que não está em PARTICIPANTES DO CARD entra em "participantes" também, logo depois dos do card (ordem seguinte), com "conjugeIncluido": true, os dados dos documentos DELE (RG/CNH, CPF, certidão de casamento — o nome que passou a usar —, comprovante de renda se houver) e, sem nenhum documento de renda dele, "semRenda": true; o CPF ou o documento de identidade que nenhum documento trouxer vai em "faltando". Ele continua aparecendo dentro de "conjuge" do participante (e o participante dentro do "conjuge" dele). Solteiro, divorciado, separado ou viúvo não tem cônjuge a incluir — e certidão de casamento com AVERBAÇÃO de separação ou divórcio (ou o cliente dizendo na documentação que se separou) quer dizer SEPARADO/DIVORCIADO: o ex-cônjuge NUNCA entra, nem em "participantes" nem em "conjuge" (12/11: um ex-marido entrou na ficha por causa da certidão antiga e o CRM perguntou dele à cliente); se os documentos não dizem com quem o participante é casado, não inclua ninguém.
+ESTADO CIVIL PELA CERTIDÃO DE NASCIMENTO (Fabio 09/12, Yngrid: "por que o CRM não viu na pasta dela a certidão de nascimento?"): a certidão de NASCIMENTO do próprio participante SEM averbação de casamento quer dizer SOLTEIRO(A) — estadoCivil "SOLTEIRO(A)", fonte = a certidão, e estado civil NÃO vai em "faltando"; com averbação de casamento = CASADO(A) (regime e data da averbação); com averbação de divórcio = DIVORCIADO(A). A certidão de casamento do participante manda sobre a de nascimento. Certidão de nascimento de outra pessoa (filho, dependente) não diz nada do participante.
 ENDEREÇO: participante sem comprovante de residência próprio que é CÔNJUGE do 1º participante ou compõe renda usa o endereço do comprovante do 1º participante (fonte "comprovante do 1º participante") — não é falta.
 SEM RENDA: participante sem nenhum documento de renda (contracheque, IR, extrato de benefício, extrato bancário) fica com "semRenda": true, renda e trabalho null — no cadastro do banco ele entra como SEM RENDA; não liste trabalho/renda em "faltando".
 SERVIDOR PÚBLICO (Fabio 12/11: "sempre que o cliente for servidor público, colocar isso na profissão: servidor público federal, estadual ou municipal"): trabalho.vinculo = "SERVIDOR PUBLICO" pra quem trabalha em órgão público, autarquia, fundação pública, EMPRESA PÚBLICA ou SOCIEDADE DE ECONOMIA MISTA — ministério, secretaria, tribunal, prefeitura, câmara, universidade/instituto público, polícia, forças armadas, SERPRO, Dataprev, Correios, Embrapa, Banco do Brasil, CAIXA, Petrobras, companhia estadual ou municipal de água/energia/transporte… — mesmo contratado pela CLT (o contracheque é de celetista, mas o vínculo aqui é SERVIDOR PUBLICO); e trabalho.esfera = "FEDERAL", "ESTADUAL" ou "MUNICIPAL" conforme o ente dono do órgão/da empresa (União = FEDERAL; Estado e Distrito Federal = ESTADUAL; município = MUNICIPAL). Empresa privada = "CLT" e esfera null. Em dúvida se o empregador é público, use o que os documentos dizem (ex.: "natureza da ocupação" do imposto de renda) e, sem isso, deixe "CLT".
@@ -163,6 +164,43 @@ function rendaDeSocio(participantes: any[], leituras: { arquivo: string; leitura
     p.profissao = maior.tipo === 'prolabore' ? 'ADMINISTRADOR' : (p.profissao || 'PROPRIETARIO DE ESTABELECIMENTO COMERCIAL');
     p.fontes = { ...(p.fontes || {}), trabalho: fontes[0].arquivo, renda: fontes[0].arquivo };
     p.faltando = [...(Array.isArray(p.faltando) ? p.faltando : []).filter((f: unknown) => !/empregador|cargo|admiss|renda/i.test(String(f))), ...fontes.filter((x) => x.cnpj.length !== 14).map((x) => `CNPJ de ${x.fonte || 'empresa do IR'}`)];
+  }
+}
+
+/** ESTADO CIVIL PELA CERTIDÃO DE NASCIMENTO (Fabio 09/12, Yngrid: "por que o CRM não viu na pasta dela a certidão de nascimento?"). A certidão foi lida (filiação e
+ *  nascimento saíram dela), mas o estado civil só vinha da certidão de casamento: a leitura copia o que está escrito e a certidão de nascimento não imprime
+ *  "solteira" — a ficha ficou com "falta estado civil" e segurou o cadastro da CAIXA. Rede de segurança depois da junção, pra quem ficou SEM estado civil: a
+ *  certidão de nascimento DELE (mesmo CPF; sem CPF, mesmo primeiro nome + um sobrenome em comum e nascimento que não contradiz) sem averbação = SOLTEIRO(A); com
+ *  averbação lida, o estado civil que a leitura trouxe; averbação citada sem estado civil ou certidão de casamento dele na pasta = não mexe (fica pra equipe). Pura. */
+export function estadoCivilPelaCertidaoDeNascimento(participantes: any[], leituras: { arquivo: string; leitura: any }[]): void {
+  const dig = (v: unknown) => String(v ?? '').replace(/\D/g, '');
+  const partes = (s: unknown) => norm(String(s || '')).split(/\s+/).filter((w) => w && !/^(da|de|do|das|dos|e)$/.test(w));
+  const ehDele = (p: any, pe: any): boolean => {
+    const a = dig(p?.cpf), b = dig(pe?.cpf);
+    if (a.length === 11 && b.length === 11) return a === b;
+    const nasc = (v: unknown) => String(v || '').match(/\d{2}\/\d{2}\/\d{4}/)?.[0] || '';
+    if (nasc(p?.nascimento) && nasc(pe?.nascimento) && nasc(p.nascimento) !== nasc(pe.nascimento)) return false; // filho com o mesmo nome (Júnior)
+    const x = partes(p?.nome), y = partes(pe?.nome);
+    return x.length >= 2 && y.length >= 2 && x[0] === y[0] && x.slice(1).some((w) => w.length > 2 && y.slice(1).includes(w));
+  };
+  // Averbação citada na observação da leitura ("sem averbação" / "não consta averbação" não conta).
+  const temAverbacao = (s: unknown) => /averba/i.test(String(s || '').replace(/\b(sem|nenhuma|n[aã]o\s+(h[aá]|consta[m]?|possui|tem|traz|apresenta))\s+(\S+\s+){0,2}averba\S*/gi, ''));
+  for (const p of participantes || []) {
+    if (!p || String(p.estadoCivil || '').trim()) continue;
+    const casamento = leituras.some(({ leitura }) => /CASAMENTO/i.test(String(leitura?.tipo || '')) && (Array.isArray(leitura?.pessoas) ? leitura.pessoas : []).some((pe: any) => ehDele(p, pe)));
+    if (casamento) continue;
+    for (const { arquivo, leitura } of leituras) {
+      if (!/NASCIMENTO/i.test(String(leitura?.tipo || ''))) continue;
+      const pe = (Array.isArray(leitura?.pessoas) ? leitura.pessoas : []).find((x: any) => ehDele(p, x));
+      if (!pe) continue;
+      const lido = String(pe.estadoCivil || '').trim();
+      if (!lido && temAverbacao(leitura?.observacao)) break; // tem averbação e a leitura não disse qual: a equipe confere
+      p.estadoCivil = lido || 'SOLTEIRO(A)';
+      p.fontes = { ...(p.fontes || {}), estadoCivil: arquivo };
+      p.faltando = (Array.isArray(p.faltando) ? p.faltando : []).filter((f: unknown) => !/estado civil/i.test(String(f)));
+      console.log(`[Ficha cadastral] estado civil de ${p.nome || `${p.ordem}º participante`} pela certidão de nascimento: ${p.estadoCivil}`);
+      break;
+    }
   }
 }
 
@@ -605,6 +643,7 @@ export async function gerarFichaCadastral(accountId: string, leadId: string, opt
     if (!cadastroCaixa) ficha.participantes = ficha.participantes.filter((p: any) => p && p.conjugeIncluido !== true);
     if (!ficha.participantes.length) return 'Não consegui montar a ficha com as leituras';
     rendaDeSocio(ficha.participantes, pessoais);
+    estadoCivilPelaCertidaoDeNascimento(ficha.participantes, pessoais);
     // RG com frente e verso separados: a data do verso (sem nome) vai pra pessoa do mesmo número/CPF (Fabio 10/11, Sueli).
     ficha.participantes = comEmissaoDoRg(ficha.participantes, pessoais, cf._docReview);
     // Sexo (Fabio 06/11): o "Gênero" do card posto pela equipe manda; senão o do documento; documento sem sexo (RG antigo/CNH não trazem) = o do card ou o primeiro nome.
