@@ -460,7 +460,7 @@ async function contaDoVendedor(accountId: string, arquivos: { id: string; name: 
  *  CAIXA: débito "até a data definida" (débito em conta e crédito rotativo) até 01/mês/ano do fim do financiamento; a conta vem do nº do Caixa Aqui no card ou da
  *  "Proposta de Abertura de Conta" na pasta; fora da lista do SIOPI a extensão inclui como conta nova (Fabio 09/12: "SE A CONTA ESTIVER NA PASTA, O CRM DEVE INSERIR").
  *  Vendedor titular da conta da pasta VENDEDOR: beneficiário do crédito SIM com essa conta. */
-export async function dadosDosParticipantes(accountId: string, cf: Cf, st: Cf): Promise<{ dados: { pessoas: any[]; ate: string }; resumo: string[] } | string> {
+export async function dadosDosParticipantes(accountId: string, cf: Cf, st: Cf, fgts3: Record<string, string> = {}): Promise<{ dados: { pessoas: any[]; ate: string }; resumo: string[] } | string> {
   const docs = await import('./siopi-documentos.service');
   const pessoas = docs.pessoasDosDocumentos(cf);
   if (!pessoas.some((p) => p.papel === 'COMPRADOR')) return 'Sem os compradores com CPF na ficha';
@@ -504,20 +504,21 @@ export async function dadosDosParticipantes(accountId: string, cf: Cf, st: Cf): 
     cpf: p.cpf, nome: p.nome, papel: p.papel,
     ...(cv && benef && p.cpf === benef.cpf ? { credito: { banco: cv.banco, agencia: cv.agencia, agenciaDv: cv.agenciaDv, conta: cv.conta, dv: cv.dv, tipo: cv.tipo, inserir: true } } : {}),
     ir: temIr(p.cpf) ? 'S' : 'N', // a pergunta do IR aparece também pro vendedor (SIOPI 09/12)
-    ...(p.papel === 'COMPRADOR' ? { subsidio: 'N', fgts3: 'S' } : {}),
+    // FGTS +3 anos: Sim por padrão; a equipe marca Não por CPF (Fabio 09/12, João: o SIOPI recusa o Sim sem o PIS no cadastro CAIXA).
+    ...(p.papel === 'COMPRADOR' ? { subsidio: 'N', fgts3: fgts3[p.cpf] === 'N' ? 'N' : 'S' } : {}),
     ...(conta && titular && p.cpf === titular.cpf ? { debito: { ate, agencia: conta.agencia, operacao: conta.operacao, conta: conta.conta, dv: conta.dv, tipo: conta.tipo, inserir: true } } : {}),
   }));
   for (const p of out) {
     const n = p.nome.split(' ')[0];
     resumo.push(p.papel === 'COMPRADOR'
-      ? `• ${n} (comprador): subsídio FGTS Não; FGTS +3 anos Sim; IR ${p.ir === 'S' ? 'Sim (tem a declaração na pasta)' : 'Não (sem declaração na pasta)'}${p.debito ? `; débito da prestação e crédito rotativo "até a data" ${ate}, conta ${contaMascarada(conta!)} (da lista do SIOPI ou incluída como conta nova)` : ''}`
+      ? `• ${n} (comprador): subsídio FGTS Não; FGTS +3 anos ${(p as any).fgts3 === 'N' ? 'Não (marcado pela equipe)' : 'Sim'}; IR ${p.ir === 'S' ? 'Sim (tem a declaração na pasta)' : 'Não (sem declaração na pasta)'}${p.debito ? `; débito da prestação e crédito rotativo "até a data" ${ate}, conta ${contaMascarada(conta!)} (da lista do SIOPI ou incluída como conta nova)` : ''}`
       : `• ${n} (vendedor): IR ${p.ir === 'S' ? 'Sim' : 'Não'}; ${(p as any).credito ? `beneficiário do crédito SIM, conta banco ${cv!.banco} ag. ${cv!.agencia}${cv!.agenciaDv ? `-${cv!.agenciaDv}` : ''} ${cv!.tipo || ''} final ${cv!.conta.slice(-3)}${cv!.dv ? `-${cv!.dv}` : ''} (lida em "${cv!.arquivo}")` : 'beneficiário do crédito Não'}`);
   }
   return { dados: { pessoas: out, ate }, resumo };
 }
 
 /** Pede uma etapa de um passo só. Dados adicionais: as duas respostas são da EQUIPE; `novaData` refaz a data da assinatura e os Valores depois. Erro em texto. */
-export async function pedirEtapaSiopi(accountId: string, leadId: string, por: string, passo: string, d: { salvar?: boolean; alterarEtapa?: boolean; pendenciaJudicial?: string; imovelFinanciado?: string; novaData?: boolean } = {}): Promise<string | null> {
+export async function pedirEtapaSiopi(accountId: string, leadId: string, por: string, passo: string, d: { salvar?: boolean; alterarEtapa?: boolean; pendenciaJudicial?: string; imovelFinanciado?: string; novaData?: boolean; fgts3?: Record<string, string> } = {}): Promise<string | null> {
   if (!ETAPAS_SIMPLES.includes(passo)) return 'Etapa desconhecida';
   const l = await prisma.lead.findFirst({ where: { id: leadId, accountId }, select: { customFields: true } });
   if (!l) return 'Lead não encontrado';
@@ -534,7 +535,11 @@ export async function pedirEtapaSiopi(accountId: string, leadId: string, por: st
     if (d.novaData && d.salvar) { if (!st.complementar?.dados || !st.valores?.dados) return 'Sem o Complementar Dados/Valores anteriores pra refazer a data'; e.novaData = assinaturaAte10(); }
   }
   if (passo === 'dadosParticipantes') {
-    const r = await dadosDosParticipantes(accountId, (l.customFields || {}) as Cf, st);
+    // A escolha do FGTS +3 anos fica no card: vale pras próximas rodadas.
+    const fg: Record<string, string> = { ...(st.dadosParticipantes?.fgts3 || {}) };
+    for (const [c, v] of Object.entries(d.fgts3 || {})) { const k = String(c).replace(/\D/g, ''); if (k.length === 11 && ['S', 'N'].includes(String(v))) fg[k] = String(v); }
+    e.fgts3 = fg;
+    const r = await dadosDosParticipantes(accountId, (l.customFields || {}) as Cf, st, fg);
     if (typeof r === 'string') return r;
     if (e.salvar && !r.dados.pessoas.some((p: any) => p.debito)) return `Sem a conta CAIXA do comprador pro débito — ${r.resumo.find((x) => /conta/i.test(x)) || 'abra a conta no Caixa Aqui primeiro'}`;
     e.dados = r.dados; e.resumo = r.resumo;

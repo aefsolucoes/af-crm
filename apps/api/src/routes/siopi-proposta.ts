@@ -78,7 +78,7 @@ router.get('/:leadId/documento/:chave', async (req: AuthRequest, res: Response) 
 router.post('/:leadId/etapa/:passo', requirePermission('funnel_manage'), async (req: AuthRequest, res: Response) => {
   const quem = (await prisma.user.findUnique({ where: { id: req.user!.id }, select: { name: true } }))?.name || 'equipe';
   const b = req.body || {};
-  const erro = await pedirEtapaSiopi(req.user!.accountId, req.params.leadId, quem, req.params.passo, { salvar: b.salvar === true, alterarEtapa: b.alterarEtapa === true, pendenciaJudicial: b.pendenciaJudicial, imovelFinanciado: b.imovelFinanciado, novaData: b.novaData === true }).catch((e) => e?.message || 'erro');
+  const erro = await pedirEtapaSiopi(req.user!.accountId, req.params.leadId, quem, req.params.passo, { salvar: b.salvar === true, alterarEtapa: b.alterarEtapa === true, pendenciaJudicial: b.pendenciaJudicial, imovelFinanciado: b.imovelFinanciado, novaData: b.novaData === true, fgts3: b.fgts3 && typeof b.fgts3 === 'object' ? b.fgts3 : undefined }).catch((e) => e?.message || 'erro');
   if (erro) return res.status(400).json({ error: erro });
   res.json({ ok: true });
 });
