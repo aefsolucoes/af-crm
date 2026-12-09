@@ -383,10 +383,15 @@ async function reportEtapa0812(accountId: string, leadId: string, leadName: stri
   let txt = ''; let curto = '';
   if (b.passo === 'documentos') {
     const pl = (x.documentos?.plano || []) as ItemPlano[]; const n = (k: string) => pl.filter((i) => i.resultado === k).length;
+    const ds = x.documentos?.dossie as { nome: string; paginas: number; kb: number; link: string | null } | undefined;
     curto = etapa === 'DOCUMENTOS_SALVOS' ? `${n('SALVO') + n('JA_TINHA')} de ${pl.length} documentos na proposta` : `${n('CONFERIDO') + n('JA_TINHA')} de ${pl.length} documentos conferidos (nada gravado)`;
+    if (ds) curto = `Dossiê Digital (${ds.paginas} páginas, ${ds.kb} KB) ${etapa === 'DOCUMENTOS_SALVOS' ? (n('JA_TINHA') ? 'já estava na proposta' : 'incluído na proposta') : 'conferido na tela (nada gravado)'}`;
     if (!ok) curto = `documentos: parou — ${b.erro || 'erro'}`;
     const { textoDaLista } = require('./siopi-documentos.service') as typeof import('./siopi-documentos.service');
-    txt = `${curto}.\n\n${textoDaLista(x.documentos?.lista || [], x.documentos?.antigos || 0, statusDoArquivo(pl))}${(x.documentos?.faltando || []).length ? `\n\nFalta na pasta: ${x.documentos.faltando.join('; ')}` : ''}${etapa === 'DOCUMENTOS_CONFERIDOS' ? '\n\nPra gravar, a equipe escolhe a autenticidade: "Conferido com o original" ou "Cliente se responsabiliza (MO30595)".' : ''}`;
+    const dentro = (x.documentos?.dentro || []) as ItemPlano[];
+    const status = ds ? (chaves: string[]) => { const is = dentro.filter((i) => chaves.includes(i.chave)); const al = [...new Set(is.flatMap((i) => i.alertas))].join('; '); return is.length ? (al ? ` ⚠️ ${al}` : '') : ' — tirado pela equipe'; } : statusDoArquivo(pl);
+    const alDs = ds ? [...new Set(pl.flatMap((i) => [...i.alertas, ...(i.erro ? [i.erro] : [])]))] : [];
+    txt = `${curto}.${ds ? `\n📄 ${ds.nome}${ds.link ? ` — ${ds.link}` : ''}${alDs.length ? `\n⚠️ ${alDs.join('; ')}` : ''}` : ''}\n\n${textoDaLista(x.documentos?.lista || [], x.documentos?.antigos || 0, status)}${(x.documentos?.faltando || []).length ? `\n\nFalta na pasta: ${x.documentos.faltando.join('; ')}` : ''}${etapa === 'DOCUMENTOS_CONFERIDOS' ? '\n\nPra gravar, a equipe escolhe a autenticidade: "Conferido com o original" ou "Cliente se responsabiliza (MO30595)".' : ''}`;
   } else if (!ok) { curto = `${b.passo}: parou — ${b.erro || 'erro'}`; txt = `PAROU — ${b.erro || 'erro'}${av}${tela?.texto ? `\n\n${tela.texto.slice(0, 1500)}` : ''}`; }
   else if (b.passo === 'situacao') {
     const f = (r.fluxo || []) as { etapa: string; estado: string }[]; const de = (k: string) => f.filter((y) => y.estado === k).map((y) => y.etapa).join(', ') || '—';
@@ -447,11 +452,13 @@ export async function pedirDocumentosSiopi(accountId: string, leadId: string, po
   if (st.complementar?.dados?.natoDigital !== 'S') return 'Só mapeei os tipos de documento da proposta Nato Digital';
   await salvarP(leadId, (x) => { x.status = 'LENDO'; x.passo = 'documentos'; x.pedidoEm = new Date().toISOString(); x.por = por; delete x.inicio; });
   (async () => {
-    const { montarPlano } = await import('./siopi-documentos.service');
+    const { montarPlano, montarDossie } = await import('./siopi-documentos.service');
     const p = await montarPlano(accountId, cf, d.emissoes || {}, d.opcionais || []);
-    const antes = new Map(((st.documentos?.plano || []) as ItemPlano[]).filter((i) => i.resultado === 'SALVO').map((i) => [i.chave, i]));
-    const plano = p.itens.filter((i) => !(d.tirar || []).includes(i.chave)).map((i) => (antes.has(i.chave) ? { ...i, resultado: 'SALVO' } : i));
-    await salvarP(leadId, (x) => { x.status = plano.length ? 'FILA' : 'ERRO'; if (!plano.length) x.erro = 'não achei documento na pasta'; x.pedidoEm = new Date().toISOString(); x.tentativas = 0; x.documentos = { plano, faltando: p.faltando, lista: p.lista, antigos: p.antigos, salvar: false, pedidoEm: new Date().toISOString(), por }; });
+    const itens = p.itens.filter((i) => !(d.tirar || []).includes(i.chave));
+    if (!itens.length) { await salvarP(leadId, (x) => { x.status = 'ERRO'; x.erro = 'não achei documento na pasta'; x.fim = new Date().toISOString(); }); return; }
+    // Fabio 09/12: a fase Documentos é SÓ o Dossiê Digital — um PDF com tudo, salvo na pasta principal do cliente, anexado na Operação.
+    const ds = await montarDossie(accountId, cf, itens, st.escolhida);
+    await salvarP(leadId, (x) => { x.status = 'FILA'; x.pedidoEm = new Date().toISOString(); x.tentativas = 0; x.documentos = { plano: [ds.item], dentro: ds.dentro, dossie: { nome: ds.nome, paginas: ds.paginas, kb: ds.kb, link: ds.link }, faltando: p.faltando, lista: p.lista, antigos: p.antigos, salvar: false, pedidoEm: new Date().toISOString(), por }; });
   })().catch(async (e) => { await salvarP(leadId, (x) => { x.status = 'ERRO'; x.erro = `plano dos documentos: ${e?.message || e}`; }); });
   return null;
 }

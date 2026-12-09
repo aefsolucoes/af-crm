@@ -84,6 +84,7 @@ const NAO_VAI: { re: RegExp; pasta?: RegExp; oque: string; motivo: string }[] = 
   { re: /^(SALDO DEVEDOR|DESCRITIVO DA PARCELA)/, oque: 'Saldo/parcelas do financiamento atual', motivo: 'só serve pro cálculo' },
   { re: /^(SIMULACAO|EVOLUCAO)/, oque: 'Simulação', motivo: 'só do cliente' },
   { re: /^DECLARACAO .*(PRIMEIRA|1A?) AQUISICAO/, oque: 'Declaração de 1ª aquisição', motivo: 'vai pro cartório' },
+  { re: /^DOSSIE DIGITAL/, oque: 'Dossiê Digital montado pelo CRM', motivo: 'é o próprio arquivo que vai pro SIOPI' },
 ];
 
 /** De quem é o arquivo, pelo nome ("CNH JOAO PEDRO.pdf"): os dois primeiros nomes; só o primeiro quando ninguém mais do grupo o tem. Pura. */
@@ -148,11 +149,10 @@ export function planoDeDocumentos(arquivos: ArqPlano[], pessoas: Pessoa[], opcio
     }
     lista.push({ ...linha, destino: 'VAI', oque: `${r.noTipo} (${r.categoria}/${r.tipo})`, quem: daPessoa ? ps.map((p) => curto(p!)).join(' e ') : r.opcional ? quem || 'imóvel' : pessoas.filter((p) => p.papel === 'COMPRADOR').map(curto).join(' e '), chaves });
   }
-  for (const i of itens) { const kb = Math.round(i.arquivos.reduce((s, f) => s + f.size, 0) / 1024); if (kb > MAX_KB) i.alertas.push(`${kb} KB: passa do limite de ${MAX_KB} KB do SIOPI`); }
   return { itens, faltando: oQueFalta(itens, pessoas), lista, antigos: arquivos.filter(antigo).length };
 }
 
-const TITULOS: [LinhaDoc['destino'], string][] = [['VAI', '📤 VAI PRO SIOPI'], ['SE_PEDIR', '📁 SÓ SE A CAIXA PEDIR'], ['NAO_VAI', '🚫 NÃO VAI'], ['NAO_SEI', '❓ NÃO SEI O QUE É']];
+const TITULOS: [LinhaDoc['destino'], string][] = [['VAI', '📤 VAI NO DOSSIÊ DIGITAL'], ['SE_PEDIR', '📁 SÓ SE A CAIXA PEDIR'], ['NAO_VAI', '🚫 NÃO VAI'], ['NAO_SEI', '❓ NÃO SEI O QUE É']];
 /** Texto da nota: arquivo → o que é → de quem, por destino. `status` = resultado da conferência por chave. Pura. */
 export function textoDaLista(lista: LinhaDoc[], antigos: number, status: (chaves: string[]) => string): string {
   const blocos = TITULOS.map(([d, t]) => { const ls = lista.filter((l) => l.destino === d); return ls.length ? `${t}\n${ls.map((l) => `• ${l.arquivo} → ${l.oque}${l.quem ? ` → ${l.quem}` : ''}${l.motivo ? ` (${l.motivo})` : ''}${l.chaves ? status(l.chaves) : ''}`).join('\n')}` : ''; }).filter(Boolean);
@@ -285,11 +285,76 @@ export async function arquivoDoPlano(accountId: string, leadId: string, chave: s
   if (bufs.length === 1) return { nome: `${nome}.${bufs[0].m === 'application/pdf' ? 'pdf' : bufs[0].m === 'image/png' ? 'png' : 'jpg'}`, mimeType: bufs[0].m, base64: bufs[0].b.toString('base64') }; // assinado pelo gov.br vai como está
   const { PDFDocument } = await import('pdf-lib');
   const out = await PDFDocument.create();
-  for (const { b, m } of bufs) {
-    if (m === 'application/pdf') { const src = await PDFDocument.load(b, { ignoreEncryption: true }); (await out.copyPages(src, src.getPageIndices())).forEach((p) => out.addPage(p)); } else {
-      const img = m === 'image/png' ? await out.embedPng(b) : await out.embedJpg(b); const k = Math.min(1, 800 / img.height, 560 / img.width);
-      const pg = out.addPage([595, 842]); pg.drawImage(img, { x: (595 - img.width * k) / 2, y: (842 - img.height * k) / 2, width: img.width * k, height: img.height * k });
-    }
-  }
+  for (const { b, m } of bufs) await juntarNoPdf(out, b, m);
   return { nome: `${nome}.pdf`, mimeType: 'application/pdf', base64: Buffer.from(await out.save()).toString('base64') };
+}
+
+/** Põe um arquivo (PDF ou imagem, numa folha A4) no fim do PDF `out`. */
+async function juntarNoPdf(out: import('pdf-lib').PDFDocument, b: Buffer, m: string): Promise<number> {
+  const { PDFDocument } = await import('pdf-lib');
+  if (m === 'application/pdf') { const src = await PDFDocument.load(b, { ignoreEncryption: true }); const ps = await out.copyPages(src, src.getPageIndices()); ps.forEach((p) => out.addPage(p)); return ps.length; }
+  const img = m === 'image/png' ? await out.embedPng(b) : await out.embedJpg(b); const k = Math.min(1, 800 / img.height, 560 / img.width);
+  const pg = out.addPage([595, 842]); pg.drawImage(img, { x: (595 - img.width * k) / 2, y: (842 - img.height * k) / 2, width: img.width * k, height: img.height * k });
+  return 1;
+}
+
+/* ── DOSSIÊ DIGITAL (Fabio 09/12: "ESSA FASE É APENAS O DOSSIE DIGITAL"; "FICARÁ SALVO NA PASTA PRINCIPAL DO CLIENTE ESCRITO DOSSIE DIGITAL E O NOME DO CLIENTE COM O
+ * NUMERO DA PROPOSTA E CPF, TUDO SEPARADO POR _"). Os documentos do plano viram UM PDF, na ordem compradores → vendedores → imóvel → formulários da CAIXA (cada arquivo uma
+ * vez só), salvo na pasta principal do cliente e anexado na tabela OPERAÇÃO da proposta como DOSSIE DIGITAL HABITACIONAL (lido na tela em 09/12, até 40960 KB). */
+export const DOSSIE = { categoria: '7487', tipo: '10557', noTipo: 'DOSSIE DIGITAL HABITACIONAL', chave: 'op-10557', maxKb: 40960 };
+const ORDEM_PESSOA = ['identidade', 'estado civil', 'pacto', 'descendentes', 'herdeiros', 'residência', 'renda', 'ir', 'ctps', 'fgts'];
+const ORDEM_IMOVEL = ['matrícula', 'certidão de ônus', 'cnd iptu'];
+const ORDEM_FORMULARIOS = ['ficha', 'mo30844', 'mo30595', 'conta', 'cartão', 'seguro', 'dps', 'termo sbpe', 'recursos próprios', 'débito em conta'];
+
+/** Ordem do dossiê: cada comprador (documentos pessoais), cada vendedor, imóvel e, no fim, os formulários da CAIXA (ficha de cada comprador, MO30844, MO30595…). Pura. */
+export function ordemDoDossie(itens: ItemPlano[], pessoas: Pessoa[]): ItemPlano[] {
+  const pos = (lista: string[], g: string) => { const i = lista.indexOf(g); return i < 0 ? lista.length : i; };
+  const daPessoa = (p: Pessoa) => itens.filter((i) => i.cpf === p.cpf && !ORDEM_FORMULARIOS.includes(i.grupo)).sort((a, b) => pos(ORDEM_PESSOA, a.grupo) - pos(ORDEM_PESSOA, b.grupo));
+  const compradores = pessoas.filter((p) => p.papel === 'COMPRADOR'); const vendedores = pessoas.filter((p) => p.papel === 'VENDEDOR');
+  const imovel = itens.filter((i) => !i.cpf && ORDEM_IMOVEL.includes(i.grupo)).sort((a, b) => pos(ORDEM_IMOVEL, a.grupo) - pos(ORDEM_IMOVEL, b.grupo));
+  const forms = [...compradores.flatMap((p) => itens.filter((i) => i.cpf === p.cpf && i.grupo === 'ficha')), ...itens.filter((i) => ORDEM_FORMULARIOS.includes(i.grupo) && i.grupo !== 'ficha').sort((a, b) => pos(ORDEM_FORMULARIOS, a.grupo) - pos(ORDEM_FORMULARIOS, b.grupo))];
+  const ordem = [...compradores.flatMap(daPessoa), ...vendedores.flatMap(daPessoa), ...imovel, ...forms];
+  return [...ordem, ...itens.filter((i) => !ordem.includes(i))];
+}
+
+/** Nome do arquivo: "DOSSIE DIGITAL_NOME_Nº PROPOSTA_CPF.pdf" (proponente = 1º comprador). Pura. */
+export function nomeDoDossie(proponente: { nome: string; cpf: string }, numero: string): string {
+  const nome = String(proponente.nome || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toUpperCase().replace(/[^A-Z ]+/g, ' ').replace(/\s+/g, ' ').trim();
+  return `DOSSIE DIGITAL_${nome}_${String(numero || '').trim()}_${String(proponente.cpf || '').replace(/\D/g, '')}.pdf`;
+}
+
+/** Monta o dossiê com os itens do plano, grava na pasta principal do cliente (troca o conteúdo do dossiê que já estiver lá) e devolve o item único do plano. */
+export async function montarDossie(accountId: string, cf: Cf, itens: ItemPlano[], numero: string): Promise<{ item: ItemPlano; dentro: ItemPlano[]; nome: string; paginas: number; kb: number; link: string | null }> {
+  const google = await import('./google.service');
+  const { PDFDocument } = await import('pdf-lib');
+  const pessoas = pessoasDosDocumentos(cf);
+  const proponente = pessoas.find((p) => p.papel === 'COMPRADOR');
+  if (!proponente) throw new Error('sem o comprador na ficha do card');
+  const pastaId = google.extractFolderId(String(cf.link_pasta_drive || ''));
+  if (!pastaId) throw new Error('o card não tem a pasta do Drive');
+  const dentro = ordemDoDossie(itens, pessoas);
+  const out = await PDFDocument.create(); const vistos = new Set<string>(); const alertas: string[] = []; let paginas = 0;
+  for (const it of dentro) for (const f of it.arquivos) {
+    if (vistos.has(f.id)) continue; vistos.add(f.id);
+    try { paginas += await juntarNoPdf(out, await google.downloadDriveFile(accountId, f.id, f.mimeType), f.mimeType); } catch (e: any) { alertas.push(`não consegui pôr ${f.name} no dossiê (${String(e?.message || e).slice(0, 80)})`); }
+  }
+  if (!paginas) throw new Error('nenhum documento entrou no dossiê');
+  out.setTitle(`Dossiê Digital — proposta ${numero}`);
+  const data = Buffer.from(await out.save());
+  const kb = Math.round(data.length / 1024);
+  if (kb > DOSSIE.maxKb) alertas.push(`${kb} KB: passa do limite de ${DOSSIE.maxKb} KB do SIOPI`);
+  if (dentro.some((i) => FORMULARIOS.includes(i.grupo))) alertas.push('formulário assinado no gov.br entra como página; a assinatura digital não vai junto no PDF único');
+  const nome = nomeDoDossie(proponente, numero);
+  // Um dossiê por pasta: o que já existe (mesmo de outra montagem) recebe o conteúdo novo e o nome certo, sem duplicar.
+  const drive = await google.getDrive(accountId);
+  const ja = ((await drive.files.list({ q: `'${pastaId}' in parents and trashed = false and name contains 'DOSSIE DIGITAL'`, fields: 'files(id, name)', supportsAllDrives: true, includeItemsFromAllDrives: true })).data.files || [])[0];
+  let id: string; let link: string | null;
+  if (ja?.id) {
+    const { Readable } = await import('stream');
+    const r = await drive.files.update({ fileId: ja.id, requestBody: { name: nome }, media: { mimeType: 'application/pdf', body: Readable.from(data) }, fields: 'id, webViewLink', supportsAllDrives: true });
+    id = r.data.id || ja.id; link = r.data.webViewLink || null;
+  } else { const up = await google.uploadFile(accountId, { name: nome, mimeType: 'application/pdf', data, parentId: pastaId }); id = up.id; link = up.webViewLink; }
+  const hoje = new Date().toLocaleDateString('pt-BR', { timeZone: 'America/Sao_Paulo' });
+  const item: ItemPlano = { chave: DOSSIE.chave, cpf: '', pessoa: 'Operação', papel: 'OPERACAO', categoria: DOSSIE.categoria, tipo: DOSSIE.tipo, noTipo: DOSSIE.noTipo, grupo: 'dossiê', arquivos: [{ id, name: nome, mimeType: 'application/pdf', size: data.length }], emissao: hoje, alertas };
+  return { item, dentro, nome, paginas, kb, link };
 }
