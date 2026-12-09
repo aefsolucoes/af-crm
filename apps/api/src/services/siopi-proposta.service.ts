@@ -10,8 +10,8 @@ import type { ItemPlano } from './siopi-documentos.service';
 
 type Cf = Record<string, any>;
 const LEASE_MS = 10 * 60_000;
-/** Etapas de um passo só (08/12): situação (só leitura), dados adicionais do imóvel, checklist e avaliação da operação. */
-const ETAPAS_SIMPLES = ['situacao', 'dadosAdicionais', 'checklist', 'avaliacao'];
+/** Etapas de um passo só (08/12): situação (só leitura), dados adicionais do imóvel, checklist e avaliação da operação; 09/12: dados de cada participante. */
+const ETAPAS_SIMPLES = ['situacao', 'dadosAdicionais', 'checklist', 'avaliacao', 'dadosParticipantes'];
 
 async function salvarP(leadId: string, mut: (c: Cf) => void): Promise<Cf> {
   const l = await prisma.lead.findUnique({ where: { id: leadId }, select: { customFields: true } });
@@ -127,7 +127,7 @@ export async function proximaPropostaSiopi(accountId: string): Promise<any | nul
       if (!st.escolhida) { await salvarP(id, (x) => { x.status = 'ERRO'; x.erro = 'sem a proposta escolhida'; x.fim = new Date().toISOString(); }); continue; }
       const e = st[st.passo] || {};
       await salvarP(id, (x) => { x.status = 'RODANDO'; x.inicio = new Date().toISOString(); x.tentativas = (x.tentativas || 0) + 1; });
-      return { tipo: 'proposta', passo: st.passo, leadId: id, leadName: l!.name, numero: st.escolhida, salvar: e.salvar === true, alterarEtapa: e.alterarEtapa === true, obsEtapa: 'Dados adicionais do imóvel e nova data de assinatura', respostas: e.respostas || [] };
+      return { tipo: 'proposta', passo: st.passo, leadId: id, leadName: l!.name, numero: st.escolhida, salvar: e.salvar === true, alterarEtapa: e.alterarEtapa === true, obsEtapa: 'Dados adicionais do imóvel e nova data de assinatura', respostas: e.respostas || [], dados: e.dados || null };
     }
     if (st.passo === 'documentos') {
       const dc = st.documentos || {};
@@ -399,6 +399,12 @@ async function reportEtapa0812(accountId: string, leadId: string, leadName: stri
     curto = `etapa ${r.etapa || '?'}${venceu ? ` — a data da assinatura (${r.agendamento}) já passou` : ''}`;
     txt = `${r.situacao || ''} / ${r.etapa || '?'}. Assinatura ${r.agendamento || '?'}${venceu ? ' ⚠️ JÁ PASSOU (precisa de nova data)' : ''} (limite ${r.limite || '?'}), 1º encargo ${r.primeiroEncargo || '?'}.\n✅ Prontas: ${de('finalizada')}\n▶️ Abertas: ${de('aberta')}\n🔒 Travadas: ${de('bloqueada')}${(r.documentos || []).length ? `\n📎 Documentos: ${(r.documentos as any[]).map((d) => `${String(d.nome).split(' ').slice(0, 2).join(' ')} ${d.docs.length}`).join(', ')}` : ''}`;
   } else if (b.passo === 'dadosAdicionais') { curto = `dados adicionais do imóvel ${r.salvo ? 'salvos' : 'conferidos'}`; txt = `Dados Adicionais do imóvel ${r.salvo ? 'SALVOS' : 'preenchidos (sem salvar)'}: ${Object.entries(r.feito || {}).map(([k, v]) => `${k} ${v}`).join('; ')}.${x.passo === 'complementar' && x.status === 'FILA' ? ' Agora a nova data de assinatura e os Valores de novo.' : ''}${av}`; }
+  else if (b.passo === 'dadosParticipantes') {
+    const fs = (r.feitos || []) as any[];
+    const pend = fs.filter((y) => (y.pendentes || []).length);
+    curto = `dados dos participantes ${r.salvo ? 'gravados' : 'preenchidos, sem gravar'}${pend.length ? ` — falta: ${pend.map((y) => String(y.nome || '').split(' ')[0]).join(', ')}` : ''}`;
+    txt = `Dados dos participantes ${r.salvo ? 'GRAVADOS' : 'preenchidos (sem gravar)'}:\n${fs.map((y) => `• ${y.nome} (${y.papel}): ${Object.entries(y.campos || {}).map(([k, v]) => `${k} ${v}`).join('; ') || '—'}${(y.pendentes || []).length ? `\n   ⚠️ ${y.pendentes.join('; ')}` : ''}${(y.vazios || []).length ? `\n   campos obrigatórios vazios: ${y.vazios.join(', ')}` : ''}${y.salvo ? ' ✅ gravado' : ''}`).join('\n')}${av}`;
+  }
   else if (b.passo === 'checklist') { curto = r.salvo ? 'checklist validado — veja o resultado no card' : r.nunca ? 'checklist ainda não validado' : 'checklist lido'; txt = `Checklist de documentos ${r.salvo ? 'VALIDADO' : r.nunca ? 'ainda sem nenhuma validação' : 'lido (já tem validação)'}.${av}${tela?.texto && !r.nunca ? `\n\n${tela.texto.slice(0, 3000)}` : ''}`; }
   else { curto = r.existe ? 'avaliação da operação (PF3) na proposta' : 'ainda sem a avaliação da operação (PF3)'; txt = r.existe ? `Avaliação da Operação (PF3) ${r.recuperada ? 'RECUPERADA do SIRIC' : 'já está na proposta'}.${tela?.texto ? `\n\n${tela.texto.slice(0, 2500)}` : ''}` : 'a proposta ainda não tem a Avaliação da Operação (PF3). Ela é feita no SIRIC; depois o CRM recupera.'; }
   await note(leadId, `🏠 SIOPI — proposta ${x.escolhida || ''} (${b.passo}): ${txt}`);
@@ -406,6 +412,70 @@ async function reportEtapa0812(accountId: string, leadId: string, leadName: stri
 }
 
 const ocupada = (st: Cf) => (st.status === 'RODANDO' && st.inicio && Date.now() - Date.parse(st.inicio) < LEASE_MS) || (st.status === 'FILA' && Date.now() - Date.parse(st.pedidoEm || '') < LEASE_MS);
+
+/** Conta CAIXA "agência.operação.conta-dv" (Caixa Aqui). NSGD = operação de 4 dígitos (3701 conta corrente PF); SIDEC = 3 (001). Poupança: 013 / 1288. Pura. */
+export function numeroDaConta(n: string): { agencia: string; operacao: string; conta: string; dv: string; tipo: 'SIDEC' | 'NSGD'; poupanca: boolean } | null {
+  const m = String(n || '').trim().match(/^(\d{4})\.(\d{3,4})\.([\d.]+)-(\d)$/);
+  if (!m) return null;
+  return { agencia: m[1], operacao: m[2], conta: m[3].replace(/\D/g, ''), dv: m[4], tipo: m[2].length === 4 ? 'NSGD' : 'SIDEC', poupanca: ['013', '1288'].includes(m[2]) };
+}
+/** "Utilizar até a data definida" (Fabio 09/12): dia 01 do mês/ano da ÚLTIMA prestação = 1º encargo + (prazo − 1) meses. Pura. */
+export function fimDoFinanciamento(primeiroEncargo: string, prazo: number): string | null {
+  const m = String(primeiroEncargo || '').match(/^(\d{2})\/(\d{2})\/(\d{4})$/);
+  if (!m || !(prazo > 0)) return null;
+  const k = Number(m[3]) * 12 + Number(m[2]) - 1 + Math.round(prazo) - 1;
+  return `01/${String((k % 12) + 1).padStart(2, '0')}/${Math.floor(k / 12)}`;
+}
+const contaMascarada = (c: NonNullable<ReturnType<typeof numeroDaConta>>) => `ag. ${c.agencia}, op. ${c.operacao} (${c.tipo}), final ${c.conta.slice(-3)}-${c.dv}`;
+
+/** Dados de cada participante pro SIOPI (roteiro do Fabio 09/12). Compradores: subsídio FGTS Não, conta FGTS +3 anos Sim, IR = tem declaração na pasta. Titular da conta
+ *  CAIXA: débito "até a data definida" (débito em conta e crédito rotativo) até 01/mês/ano do fim do financiamento; a conta vem do nº do Caixa Aqui no card ou da
+ *  "Proposta de Abertura de Conta" na pasta, e a extensão só ESCOLHE na lista do SIOPI (o CRM não digita nº de conta). Vendedores: a conta de crédito é a equipe que informa. */
+export async function dadosDosParticipantes(accountId: string, cf: Cf, st: Cf): Promise<{ dados: { pessoas: any[]; ate: string }; resumo: string[] } | string> {
+  const docs = await import('./siopi-documentos.service');
+  const pessoas = docs.pessoasDosDocumentos(cf);
+  if (!pessoas.some((p) => p.papel === 'COMPRADOR')) return 'Sem os compradores com CPF na ficha';
+  const ate = fimDoFinanciamento(String(st.complementar?.dados?.vencimento || ''), Number(st.valores?.dados?.prazo || 0));
+  if (!ate) return 'Sem o 1º encargo (Complementar Dados) ou o prazo (Valores) pra calcular o fim do financiamento';
+  if (!String(cf.link_pasta_drive || '').trim()) return 'O card não tem a pasta do Drive';
+  const { extractFolderId, downloadDriveFile } = await import('./google.service');
+  const { listar } = await import('./drive-de-fora.service');
+  const arquivos = await listar(accountId, extractFolderId(String(cf.link_pasta_drive)));
+  const plano = docs.planoDeDocumentos(arquivos as any, pessoas);
+  const temIr = (cpf: string) => plano.itens.some((i) => i.grupo === 'ir' && i.cpf === cpf);
+  const resumo: string[] = [];
+  let conta = numeroDaConta(String(cf._caixaProdutos?.numeroConta || ''));
+  let cpfConta = '';
+  let corrente = true;
+  if (!conta) {
+    const f = arquivos.filter((a) => /^PROPOSTA ABERTURA DE CONTA CAIXA/i.test(a.name) && !/ANTIGOS/i.test(a.path) && /pdf/i.test(a.mimeType)).sort((a, b) => String(b.createdTime).localeCompare(String(a.createdTime)))[0];
+    if (f) {
+      const { paginasDoPdf } = await import('./caixa-assinaturas.service');
+      const t = (await paginasDoPdf(await downloadDriveFile(accountId, f.id, f.mimeType))).join(' ').replace(/\s+/g, ' ');
+      conta = numeroDaConta((t.match(/N[úu]mero da Conta:\s*(\d{4}\.\d{3,4}\.[\d.]+-\d)/i) || [])[1] || '');
+      cpfConta = ((t.match(/CPF do Cliente:\s*([\d.\-]{11,14})/i) || [])[1] || '').replace(/\D/g, '');
+      corrente = !/Tipo de Conta:\s*Poupan/i.test(t);
+      if (conta) resumo.push(`• conta CAIXA lida na "${f.name}"`);
+    }
+  }
+  if (!cpfConta) { const { titularDosProdutos } = await import('./caixa-produtos.service'); const t = titularDosProdutos(cf, cf._caixaProdutos?.ordem); if (!('erro' in t)) cpfConta = t.cpf; }
+  if (conta && (conta.poupanca || !corrente)) return `A conta CAIXA do comprador é POUPANÇA (${contaMascarada(conta)}) — o roteiro não aceita poupança pro débito`;
+  const titular = pessoas.find((p) => p.cpf === cpfConta && p.papel === 'COMPRADOR');
+  if (conta && !titular) return 'A conta CAIXA não é de nenhum comprador da proposta';
+  if (!conta) resumo.push('• ⚠️ sem a conta CAIXA do comprador (nº do Caixa Aqui no card ou a Proposta de Abertura de Conta na pasta)');
+  const out = pessoas.map((p) => ({
+    cpf: p.cpf, nome: p.nome, papel: p.papel,
+    ...(p.papel === 'COMPRADOR' ? { subsidio: 'N', fgts3: 'S', ir: temIr(p.cpf) ? 'S' : 'N' } : {}),
+    ...(conta && titular && p.cpf === titular.cpf ? { debito: { ate, agencia: conta.agencia, operacao: conta.operacao, conta: conta.conta, dv: conta.dv, tipo: conta.tipo } } : {}),
+  }));
+  for (const p of out) {
+    const n = p.nome.split(' ')[0];
+    resumo.push(p.papel === 'COMPRADOR'
+      ? `• ${n} (comprador): subsídio FGTS Não; FGTS +3 anos Sim; IR ${p.ir === 'S' ? 'Sim (tem a declaração na pasta)' : 'Não (sem declaração na pasta)'}${p.debito ? `; débito da prestação e crédito rotativo "até a data" ${ate}, conta ${contaMascarada(conta!)} — escolhida na lista do SIOPI` : ''}`
+      : `• ${n} (vendedor): a conta de crédito a equipe informa no SIOPI`);
+  }
+  return { dados: { pessoas: out, ate }, resumo };
+}
 
 /** Pede uma etapa de um passo só. Dados adicionais: as duas respostas são da EQUIPE; `novaData` refaz a data da assinatura e os Valores depois. Erro em texto. */
 export async function pedirEtapaSiopi(accountId: string, leadId: string, por: string, passo: string, d: { salvar?: boolean; alterarEtapa?: boolean; pendenciaJudicial?: string; imovelFinanciado?: string; novaData?: boolean } = {}): Promise<string | null> {
@@ -423,6 +493,13 @@ export async function pedirEtapaSiopi(accountId: string, leadId: string, por: st
     e.respostas = [{ nome: 'pendência judicial', rotulo: 'Pend[êe]ncia Judicial', valor: d.pendenciaJudicial }, { nome: 'imóvel financiado', rotulo: 'Aquisi[çc][ãa]o de Im[óo]vel Financiado', valor: d.imovelFinanciado }];
     e.alterarEtapa = d.alterarEtapa === true;
     if (d.novaData && d.salvar) { if (!st.complementar?.dados || !st.valores?.dados) return 'Sem o Complementar Dados/Valores anteriores pra refazer a data'; e.novaData = assinaturaAte10(); }
+  }
+  if (passo === 'dadosParticipantes') {
+    const r = await dadosDosParticipantes(accountId, (l.customFields || {}) as Cf, st);
+    if (typeof r === 'string') return r;
+    if (e.salvar && !r.dados.pessoas.some((p: any) => p.debito)) return `Sem a conta CAIXA do comprador pro débito — ${r.resumo.find((x) => /conta/i.test(x)) || 'abra a conta no Caixa Aqui primeiro'}`;
+    e.dados = r.dados; e.resumo = r.resumo;
+    await note(leadId, `🏠 SIOPI — proposta ${st.escolhida}: dados dos participantes na fila (${por}, ${e.salvar ? 'GRAVAR' : 'só conferir'}):\n${r.resumo.join('\n')}`);
   }
   await salvarP(leadId, (x) => { x.status = 'FILA'; x.passo = passo; x.pedidoEm = new Date().toISOString(); x.por = por; x.tentativas = 0; x[passo] = e; delete x.inicio; });
   if (e.salvar) await note(leadId, `🏠 SIOPI — proposta ${st.escolhida}: ${passo} na fila (${por}, GRAVAR)${e.novaData ? `; nova assinatura ${e.novaData}, 1º encargo ${mais30(e.novaData)}, e os Valores de novo` : ''}.`);
