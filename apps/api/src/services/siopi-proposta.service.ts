@@ -11,7 +11,7 @@ import type { ItemPlano } from './siopi-documentos.service';
 type Cf = Record<string, any>;
 const LEASE_MS = 10 * 60_000;
 /** Etapas de um passo só (08/12): situação (só leitura), dados adicionais do imóvel, checklist e avaliação da operação; 09/12: dados de cada participante. */
-const ETAPAS_SIMPLES = ['situacao', 'dadosAdicionais', 'checklist', 'avaliacao', 'dadosParticipantes', 'financiamentosAtivos', 'pesquisaCadastral', 'pesquisaManual', 'validacaoProposta'];
+const ETAPAS_SIMPLES = ['situacao', 'dadosAdicionais', 'checklist', 'avaliacao', 'dadosParticipantes', 'financiamentosAtivos', 'pesquisaCadastral', 'pesquisaManual', 'validacaoProposta', 'reservaOrcamentaria'];
 
 async function salvarP(leadId: string, mut: (c: Cf) => void): Promise<Cf> {
   const l = await prisma.lead.findUnique({ where: { id: leadId }, select: { customFields: true } });
@@ -415,6 +415,10 @@ async function reportEtapa0812(accountId: string, leadId: string, leadName: stri
   else if (b.passo === 'validacaoProposta') {
     curto = r.parouNaPergunta ? `Validação da Proposta: parou na pergunta do SIOPI` : `Validação da Proposta ${r.salvo ? 'revalidada' : 'lida'}${r.erroDaPagina ? ` — ${String(r.erroDaPagina).slice(0, 100)}` : ''}`;
     txt = `${curto}.${r.parouNaPergunta ? `\nPergunta: ${r.parouNaPergunta}` : ''}${r.erroDaPagina ? `\nSIOPI: ${r.erroDaPagina}` : ''}${av}${tela?.texto ? `\n\n${tela.texto.slice(0, 3500)}` : ''}`;
+  }
+  else if (b.passo === 'reservaOrcamentaria') {
+    curto = r.parouNaPergunta ? 'Reserva Orçamentária: parou na pergunta do SIOPI' : `Reserva Orçamentária ${r.salvo ? `solicitada (${r.botao || 'botão'})` : 'lida'}`;
+    txt = `${curto}.${r.parouNaPergunta ? `\nPergunta: ${r.parouNaPergunta}` : ''}${av}${tela?.texto ? `\n\n${tela.texto.slice(0, 3000)}` : ''}`;
   }
   else if (b.passo === 'checklist') { curto = r.salvo ? 'checklist validado — veja o resultado no card' : r.nunca ? 'checklist ainda não validado' : 'checklist lido'; txt = `Checklist de documentos ${r.salvo ? 'VALIDADO' : r.nunca ? 'ainda sem nenhuma validação' : 'lido (já tem validação)'}.${av}${tela?.texto && !r.nunca ? `\n\n${tela.texto.slice(0, 3000)}` : ''}`; }
   else { curto = r.existe ? 'avaliação da operação (PF3) na proposta' : 'ainda sem a avaliação da operação (PF3)'; txt = r.existe ? `Avaliação da Operação (PF3) ${r.recuperada ? 'RECUPERADA do SIRIC' : 'já está na proposta'}.${tela?.texto ? `\n\n${tela.texto.slice(0, 2500)}` : ''}` : 'a proposta ainda não tem a Avaliação da Operação (PF3). Ela é feita no SIRIC; depois o CRM recupera.'; }
