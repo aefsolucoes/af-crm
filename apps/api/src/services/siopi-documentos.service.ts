@@ -279,6 +279,8 @@ export async function arquivoDoPlano(accountId: string, leadId: string, chave: s
   const it = ((((l?.customFields || {}) as Cf)._siopiProposta?.documentos?.plano || []) as ItemPlano[]).find((x) => x.chave === chave);
   if (!it?.arquivos?.length) return null;
   const google = await import('./google.service');
+  // Dossiê Digital sobe com o próprio nome ("DOSSIE DIGITAL_NOME_Nº PROPOSTA_CPF"), não o do tipo (Fabio 09/12, print da tela: "DOSSIE DIGITAL HABITACIONAL OPERACAO.pdf").
+  if (it.grupo === 'dossiê') { const f = it.arquivos[0]; return { nome: f.name, mimeType: f.mimeType, base64: (await (await import('./google.service')).downloadDriveFile(accountId, f.id, f.mimeType)).toString('base64') }; }
   const nome = norm(`${it.noTipo.slice(0, 40)} ${it.pessoa.split(' ').slice(0, 2).join(' ')}`).replace(/[>.]/g, ' ');
   const bufs: { b: Buffer; m: string }[] = [];
   for (const f of it.arquivos) bufs.push({ b: await google.downloadDriveFile(accountId, f.id, f.mimeType), m: f.mimeType });
