@@ -11,7 +11,7 @@ import type { ItemPlano } from './siopi-documentos.service';
 type Cf = Record<string, any>;
 const LEASE_MS = 10 * 60_000;
 /** Etapas de um passo só (08/12): situação (só leitura), dados adicionais do imóvel, checklist e avaliação da operação; 09/12: dados de cada participante. */
-const ETAPAS_SIMPLES = ['situacao', 'dadosAdicionais', 'checklist', 'avaliacao', 'dadosParticipantes', 'financiamentosAtivos', 'pesquisaCadastral', 'pesquisaManual', 'validacaoProposta', 'reservaOrcamentaria', 'convenio'];
+const ETAPAS_SIMPLES = ['situacao', 'dadosAdicionais', 'checklist', 'avaliacao', 'dadosParticipantes', 'financiamentosAtivos', 'pesquisaCadastral', 'pesquisaManual', 'validacaoProposta', 'reservaOrcamentaria', 'convenio', 'encaminhamento'];
 
 async function salvarP(leadId: string, mut: (c: Cf) => void): Promise<Cf> {
   const l = await prisma.lead.findUnique({ where: { id: leadId }, select: { customFields: true } });
@@ -448,6 +448,10 @@ async function reportEtapa0812(accountId: string, leadId: string, leadName: stri
     curto = r.parouNaPergunta ? 'Reserva Orçamentária: parou na pergunta do SIOPI' : `Reserva Orçamentária ${r.salvo ? `solicitada (${r.botao || 'botão'})` : 'lida'}`;
     txt = `${curto}.${r.parouNaPergunta ? `\nPergunta: ${r.parouNaPergunta}` : ''}${av}${tela?.texto ? `\n\n${tela.texto.slice(0, 3000)}` : ''}`;
   }
+  else if (b.passo === 'encaminhamento') {
+    curto = 'Encaminhamento lido (nada enviado)';
+    txt = `${curto}${r.via ? ` — ${r.via}` : ''}.${r.erroDaPagina ? `\nO SIOPI respondeu: ${r.erroDaPagina}` : ''}${r.dialogo ? `\nJanela: ${r.dialogo}` : ''}${av}${tela?.texto ? `\n\n${tela.texto.slice(0, 2500)}` : ''}`;
+  }
   else if (b.passo === 'convenio') {
     const f = (r.feito || {}) as { campos?: Record<string, string>; pendentes?: string[] };
     curto = `Convênio ${r.salvo ? 'GRAVADO' : r.jaGravado ? (r.autorizacao ? 'já gravado — Autorização Gerencial lida' : 'já gravado (lido)') : 'preenchido, sem gravar'}${(f.pendentes || []).length ? ` — falta: ${f.pendentes!.join('; ')}` : ''}`;
@@ -566,14 +570,16 @@ export async function dadosDosParticipantes(accountId: string, cf: Cf, st: Cf, f
 }
 
 /** Pede uma etapa de um passo só. Dados adicionais: as duas respostas são da EQUIPE; `novaData` refaz a data da assinatura e os Valores depois. Erro em texto. */
-export async function pedirEtapaSiopi(accountId: string, leadId: string, por: string, passo: string, d: { salvar?: boolean; alterarEtapa?: boolean; pendenciaJudicial?: string; imovelFinanciado?: string; novaData?: boolean; fgts3?: Record<string, string>; convenio?: { codigo?: string; empresa?: string; ler?: string; trocar?: boolean } } = {}): Promise<string | null> {
+export async function pedirEtapaSiopi(accountId: string, leadId: string, por: string, passo: string, d: { salvar?: boolean; alterarEtapa?: boolean; pendenciaJudicial?: string; imovelFinanciado?: string; novaData?: boolean; fgts3?: Record<string, string>; convenio?: { codigo?: string; empresa?: string; ler?: string; trocar?: boolean }; via?: string } = {}): Promise<string | null> {
   if (!ETAPAS_SIMPLES.includes(passo)) return 'Etapa desconhecida';
   const l = await prisma.lead.findFirst({ where: { id: leadId, accountId }, select: { customFields: true } });
   if (!l) return 'Lead não encontrado';
   const st = (((l.customFields || {}) as Cf)._siopiProposta || {}) as Cf;
   if (!st.escolhida) return 'O card ainda não tem a proposta do SIOPI escolhida';
   if (ocupada(st)) return 'A extensão já está com a proposta deste card';
-  const e: Cf = { salvar: passo !== 'situacao' && d.salvar === true, pedidoEm: new Date().toISOString(), por };
+  // Encaminhamento pra conformidade: por ora SÓ LEITURA (enviar só com o OK do Fabio, e ainda não montado).
+  const e: Cf = { salvar: !['situacao', 'encaminhamento'].includes(passo) && d.salvar === true, pedidoEm: new Date().toISOString(), por };
+  if (passo === 'encaminhamento') e.dados = { via: d.via === 'rapido' ? 'rapido' : 'menu' };
   if (passo === 'dadosAdicionais') {
     const sn = (v: unknown) => v === 'S' || v === 'N';
     if (!sn(d.pendenciaJudicial) || !sn(d.imovelFinanciado)) return 'Responda as duas: existe pendência judicial no imóvel? O imóvel está financiado (ou quita contrato anterior)?';
