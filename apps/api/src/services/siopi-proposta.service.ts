@@ -428,9 +428,38 @@ export function fimDoFinanciamento(primeiroEncargo: string, prazo: number): stri
 }
 const contaMascarada = (c: NonNullable<ReturnType<typeof numeroDaConta>>) => `ag. ${c.agencia}, op. ${c.operacao} (${c.tipo}), final ${c.conta.slice(-3)}-${c.dv}`;
 
+/** Conta pra RECEBER do vendedor (Fabio 09/12: "PRECISA ALTERAR PARA SIM E INSERIR A CONTA PARA O BENEFICIARIO"): lida pela IA no print/comprovante da pasta VENDEDOR.
+ *  Só arquivos da pasta VENDEDOR com cara de dado bancário (nome) ou, sem nenhum assim, as imagens soltas de lá. null = não achou. */
+async function contaDoVendedor(accountId: string, arquivos: { id: string; name: string; mimeType: string; path: string; createdTime: string }[]): Promise<{ banco: string; agencia: string; agenciaDv: string; conta: string; dv: string; tipo: string; titulares: string[]; arquivo: string } | null> {
+  const apiKey = process.env.ANTHROPIC_API_KEY;
+  if (!apiKey) return null;
+  const n = (x: string) => String(x || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toUpperCase();
+  const daPasta = arquivos.filter((a) => /VENDEDOR/.test(n(a.path)) && !/ANTIGO|DESNECESSARIO/.test(n(a.path)) && /^image\/|pdf/i.test(a.mimeType)).sort((a, b) => String(b.createdTime).localeCompare(String(a.createdTime)));
+  const porNome = daPasta.filter((a) => /BANC|CONTA|PIX|DADOS|TED|DEPOSITO|PAGAMENTO/.test(n(a.name)) && !/CERTIDAO|MATRICULA|IPTU|ONUS/.test(n(a.name)));
+  const ID = /^(CNH|RG|CIN|IDENTIDADE|CERTIDAO|CPF|COMPROVANTE DE (RESIDENCIA|ENDERECO)|MATRICULA|IPTU|ESCRITURA|PACTO|DECLARACAO|AVERBACAO)/;
+  const cand = (porNome.length ? porNome : daPasta.filter((a) => /^image\//.test(a.mimeType) && !ID.test(n(a.name)))).slice(0, 6);
+  const { downloadDriveFile } = await import('./google.service');
+  const SYS = 'Você lê UM arquivo e diz se ele traz os dados de uma conta bancária pra receber dinheiro (print do app do banco, comprovante, cartão, contrato de conta). Devolva só JSON: {"temConta":true|false,"banco":"código de 3 dígitos","nomeBanco":"","agencia":"só dígitos, sem o dígito verificador","agenciaDv":"dígito da agência ou vazio","conta":"só dígitos, sem o dígito verificador","contaDv":"dígito da conta ou vazio (X vale)","tipo":"corrente|poupanca|pagamento|","titulares":["NOME COMPLETO"]}. Não invente: o que não estiver escrito fica vazio.';
+  for (const f of cand) {
+    try {
+      const data = (await downloadDriveFile(accountId, f.id, f.mimeType)).toString('base64');
+      const bloco = /pdf/i.test(f.mimeType) ? { type: 'document', source: { type: 'base64', media_type: 'application/pdf', data } } : { type: 'image', source: { type: 'base64', media_type: f.mimeType, data } };
+      const res = await fetch('https://api.anthropic.com/v1/messages', { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-api-key': apiKey, 'anthropic-version': '2023-06-01' }, body: JSON.stringify({ model: 'claude-sonnet-5', max_tokens: 600, system: SYS, messages: [{ role: 'user', content: [bloco, { type: 'text', text: 'Leia o arquivo e devolva o JSON.' }] }] }) });
+      if (!res.ok) continue;
+      const j = (await res.json()) as { content: { type: string; text?: string }[] };
+      const o = JSON.parse((j.content?.find((b) => b.type === 'text')?.text || '').match(/\{[\s\S]*\}/)?.[0] || '{}');
+      const so = (v: unknown) => String(v ?? '').replace(/\D/g, '');
+      if (!o.temConta || !so(o.agencia) || !so(o.conta)) continue;
+      return { banco: so(o.banco).padStart(3, '0').slice(-3), agencia: so(o.agencia), agenciaDv: String(o.agenciaDv || '').replace(/[^0-9Xx]/g, '').toUpperCase().slice(0, 1), conta: so(o.conta), dv: String(o.contaDv || '').replace(/[^0-9Xx]/g, '').toUpperCase().slice(0, 1), tipo: String(o.tipo || ''), titulares: Array.isArray(o.titulares) ? o.titulares.map(String).slice(0, 3) : [], arquivo: f.name };
+    } catch { /* próximo arquivo */ }
+  }
+  return null;
+}
+
 /** Dados de cada participante pro SIOPI (roteiro do Fabio 09/12). Compradores: subsídio FGTS Não, conta FGTS +3 anos Sim, IR = tem declaração na pasta. Titular da conta
  *  CAIXA: débito "até a data definida" (débito em conta e crédito rotativo) até 01/mês/ano do fim do financiamento; a conta vem do nº do Caixa Aqui no card ou da
- *  "Proposta de Abertura de Conta" na pasta, e a extensão só ESCOLHE na lista do SIOPI (o CRM não digita nº de conta). Vendedores: a conta de crédito é a equipe que informa. */
+ *  "Proposta de Abertura de Conta" na pasta; fora da lista do SIOPI a extensão inclui como conta nova (Fabio 09/12: "SE A CONTA ESTIVER NA PASTA, O CRM DEVE INSERIR").
+ *  Vendedor titular da conta da pasta VENDEDOR: beneficiário do crédito SIM com essa conta. */
 export async function dadosDosParticipantes(accountId: string, cf: Cf, st: Cf): Promise<{ dados: { pessoas: any[]; ate: string }; resumo: string[] } | string> {
   const docs = await import('./siopi-documentos.service');
   const pessoas = docs.pessoasDosDocumentos(cf);
@@ -463,17 +492,26 @@ export async function dadosDosParticipantes(accountId: string, cf: Cf, st: Cf): 
   const titular = pessoas.find((p) => p.cpf === cpfConta && p.papel === 'COMPRADOR');
   if (conta && !titular) return 'A conta CAIXA não é de nenhum comprador da proposta';
   if (!conta) resumo.push('• ⚠️ sem a conta CAIXA do comprador (nº do Caixa Aqui no card ou a Proposta de Abertura de Conta na pasta)');
+  // Vendedor beneficiário do crédito = o 1º titular da conta da pasta VENDEDOR (Fabio 09/12).
+  const cv = pessoas.some((p) => p.papel === 'VENDEDOR') ? await contaDoVendedor(accountId, arquivos as any) : null;
+  const nn = (x: string) => String(x || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase().replace(/\s+/g, ' ').trim();
+  const vend = pessoas.filter((p) => p.papel === 'VENDEDOR');
+  const benef = cv ? (cv.titulares.map((t) => vend.find((v) => nn(v.nome) === nn(t) || (nn(t).split(' ')[0] === nn(v.nome).split(' ')[0] && nn(t).split(' ').slice(-1)[0] === nn(v.nome).split(' ').slice(-1)[0]))).find(Boolean) || null) : null;
+  if (cv && !benef) resumo.push(`• ⚠️ a conta da pasta VENDEDOR ("${cv.arquivo}") é de ${cv.titulares.join(' e ') || 'titular não identificado'} — não bate com nenhum vendedor`);
+  if (cv && /poupan/i.test(cv.tipo)) resumo.push('• ⚠️ a conta do vendedor é POUPANÇA');
+  if (!cv && vend.length) resumo.push('• ⚠️ não achei a conta do vendedor na pasta VENDEDOR (print/comprovante com banco, agência e conta)');
   const out = pessoas.map((p) => ({
     cpf: p.cpf, nome: p.nome, papel: p.papel,
+    ...(cv && benef && p.cpf === benef.cpf ? { credito: { banco: cv.banco, agencia: cv.agencia, agenciaDv: cv.agenciaDv, conta: cv.conta, dv: cv.dv, tipo: cv.tipo, inserir: true } } : {}),
     ir: temIr(p.cpf) ? 'S' : 'N', // a pergunta do IR aparece também pro vendedor (SIOPI 09/12)
     ...(p.papel === 'COMPRADOR' ? { subsidio: 'N', fgts3: 'S' } : {}),
-    ...(conta && titular && p.cpf === titular.cpf ? { debito: { ate, agencia: conta.agencia, operacao: conta.operacao, conta: conta.conta, dv: conta.dv, tipo: conta.tipo } } : {}),
+    ...(conta && titular && p.cpf === titular.cpf ? { debito: { ate, agencia: conta.agencia, operacao: conta.operacao, conta: conta.conta, dv: conta.dv, tipo: conta.tipo, inserir: true } } : {}),
   }));
   for (const p of out) {
     const n = p.nome.split(' ')[0];
     resumo.push(p.papel === 'COMPRADOR'
-      ? `• ${n} (comprador): subsídio FGTS Não; FGTS +3 anos Sim; IR ${p.ir === 'S' ? 'Sim (tem a declaração na pasta)' : 'Não (sem declaração na pasta)'}${p.debito ? `; débito da prestação e crédito rotativo "até a data" ${ate}, conta ${contaMascarada(conta!)} — escolhida na lista do SIOPI` : ''}`
-      : `• ${n} (vendedor): IR ${p.ir === 'S' ? 'Sim' : 'Não'}; a conta de crédito a equipe informa no SIOPI`);
+      ? `• ${n} (comprador): subsídio FGTS Não; FGTS +3 anos Sim; IR ${p.ir === 'S' ? 'Sim (tem a declaração na pasta)' : 'Não (sem declaração na pasta)'}${p.debito ? `; débito da prestação e crédito rotativo "até a data" ${ate}, conta ${contaMascarada(conta!)} (da lista do SIOPI ou incluída como conta nova)` : ''}`
+      : `• ${n} (vendedor): IR ${p.ir === 'S' ? 'Sim' : 'Não'}; ${(p as any).credito ? `beneficiário do crédito SIM, conta banco ${cv!.banco} ag. ${cv!.agencia}${cv!.agenciaDv ? `-${cv!.agenciaDv}` : ''} ${cv!.tipo || ''} final ${cv!.conta.slice(-3)}${cv!.dv ? `-${cv!.dv}` : ''} (lida em "${cv!.arquivo}")` : 'beneficiário do crédito Não'}`);
   }
   return { dados: { pessoas: out, ate }, resumo };
 }
