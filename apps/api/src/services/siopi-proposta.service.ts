@@ -465,14 +465,15 @@ export async function dadosDosParticipantes(accountId: string, cf: Cf, st: Cf): 
   if (!conta) resumo.push('• ⚠️ sem a conta CAIXA do comprador (nº do Caixa Aqui no card ou a Proposta de Abertura de Conta na pasta)');
   const out = pessoas.map((p) => ({
     cpf: p.cpf, nome: p.nome, papel: p.papel,
-    ...(p.papel === 'COMPRADOR' ? { subsidio: 'N', fgts3: 'S', ir: temIr(p.cpf) ? 'S' : 'N' } : {}),
+    ir: temIr(p.cpf) ? 'S' : 'N', // a pergunta do IR aparece também pro vendedor (SIOPI 09/12)
+    ...(p.papel === 'COMPRADOR' ? { subsidio: 'N', fgts3: 'S' } : {}),
     ...(conta && titular && p.cpf === titular.cpf ? { debito: { ate, agencia: conta.agencia, operacao: conta.operacao, conta: conta.conta, dv: conta.dv, tipo: conta.tipo } } : {}),
   }));
   for (const p of out) {
     const n = p.nome.split(' ')[0];
     resumo.push(p.papel === 'COMPRADOR'
       ? `• ${n} (comprador): subsídio FGTS Não; FGTS +3 anos Sim; IR ${p.ir === 'S' ? 'Sim (tem a declaração na pasta)' : 'Não (sem declaração na pasta)'}${p.debito ? `; débito da prestação e crédito rotativo "até a data" ${ate}, conta ${contaMascarada(conta!)} — escolhida na lista do SIOPI` : ''}`
-      : `• ${n} (vendedor): a conta de crédito a equipe informa no SIOPI`);
+      : `• ${n} (vendedor): IR ${p.ir === 'S' ? 'Sim' : 'Não'}; a conta de crédito a equipe informa no SIOPI`);
   }
   return { dados: { pessoas: out, ate }, resumo };
 }
