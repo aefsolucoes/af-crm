@@ -11,7 +11,7 @@ import type { ItemPlano } from './siopi-documentos.service';
 type Cf = Record<string, any>;
 const LEASE_MS = 10 * 60_000;
 /** Etapas de um passo só (08/12): situação (só leitura), dados adicionais do imóvel, checklist e avaliação da operação; 09/12: dados de cada participante. */
-const ETAPAS_SIMPLES = ['situacao', 'dadosAdicionais', 'checklist', 'avaliacao', 'dadosParticipantes', 'financiamentosAtivos', 'pesquisaCadastral'];
+const ETAPAS_SIMPLES = ['situacao', 'dadosAdicionais', 'checklist', 'avaliacao', 'dadosParticipantes', 'financiamentosAtivos', 'pesquisaCadastral', 'pesquisaManual'];
 
 async function salvarP(leadId: string, mut: (c: Cf) => void): Promise<Cf> {
   const l = await prisma.lead.findUnique({ where: { id: leadId }, select: { customFields: true } });
@@ -407,6 +407,11 @@ async function reportEtapa0812(accountId: string, leadId: string, leadName: stri
   }
   else if (b.passo === 'financiamentosAtivos') { curto = r.salvo ? 'Financiamentos Ativos pesquisados' : r.naoFeita ? 'Financiamentos Ativos: pesquisa ainda não feita' : 'Financiamentos Ativos lidos'; txt = `${curto}.${av}${tela?.texto ? `\n\n${tela.texto.slice(0, 2500)}` : ''}`; }
   else if (b.passo === 'pesquisaCadastral') { curto = r.salvo ? 'pesquisa cadastral automática feita' : 'pesquisa cadastral lida (nada feito)'; txt = `${curto}.${av}${tela?.texto ? `\n\n${tela.texto.slice(0, 2500)}` : ''}`; }
+  else if (b.passo === 'pesquisaManual') {
+    const f = (r.feito || {}) as { linhas?: any[]; pendentes?: string[] };
+    curto = `pesquisa cadastral manual ${r.salvo ? 'GRAVADA' : 'preenchida, sem gravar'}${(f.pendentes || []).length ? ` — ${f.pendentes!.length} pendência(s)` : ''}`;
+    txt = `Pesquisa cadastral manual (SICOW) ${r.salvo ? 'GRAVADA' : 'preenchida (sem gravar)'}:\n${(f.linhas || []).map((y) => `• ${y.linha}: ${y.situacao}, ${y.data}`).join('\n')}${(f.pendentes || []).length ? `\n⚠️ ${f.pendentes!.join('; ')}` : ''}${av}${tela?.texto ? `\n\n${tela.texto.slice(0, 1500)}` : ''}`;
+  }
   else if (b.passo === 'checklist') { curto = r.salvo ? 'checklist validado — veja o resultado no card' : r.nunca ? 'checklist ainda não validado' : 'checklist lido'; txt = `Checklist de documentos ${r.salvo ? 'VALIDADO' : r.nunca ? 'ainda sem nenhuma validação' : 'lido (já tem validação)'}.${av}${tela?.texto && !r.nunca ? `\n\n${tela.texto.slice(0, 3000)}` : ''}`; }
   else { curto = r.existe ? 'avaliação da operação (PF3) na proposta' : 'ainda sem a avaliação da operação (PF3)'; txt = r.existe ? `Avaliação da Operação (PF3) ${r.recuperada ? 'RECUPERADA do SIRIC' : 'já está na proposta'}.${tela?.texto ? `\n\n${tela.texto.slice(0, 2500)}` : ''}` : 'a proposta ainda não tem a Avaliação da Operação (PF3). Ela é feita no SIRIC; depois o CRM recupera.'; }
   await note(leadId, `🏠 SIOPI — proposta ${x.escolhida || ''} (${b.passo}): ${txt}`);
