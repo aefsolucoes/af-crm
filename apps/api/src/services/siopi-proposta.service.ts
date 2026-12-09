@@ -193,14 +193,16 @@ export async function reportPropostaSiopi(accountId: string, leadId: string, b: 
       const bb = b as any;
       x.participantes = { ...(x.participantes || {}), resultado: etapa, feitos: bb.feitos || [], jaEstavam: bb.jaEstavam || [], lista: bb.lista || [], avisos: bb.avisos || [], precisaEtapa: !!bb.precisaEtapa, etapaAtual: bb.etapaAtual || null, at: new Date().toISOString(), ...(bb.etapaAlterada ? { etapaAlterada: bb.etapaAlterada } : {}) };
       // A proposta volta pra "Negociada" quando os Valores da Operação são salvos de novo (a inclusão foi em "Em Negociação").
-      if (etapa === 'PARTICIPANTES_INCLUIDOS' && (x.participantes.depoisValores || x.participantes.etapaAlterada) && x.valores?.dados) { x.status = 'FILA'; x.passo = 'valores'; x.pedidoEm = new Date().toISOString(); x.tentativas = 0; x.valores = { ...x.valores, salvar: true }; delete x.inicio; }
+      if (etapa === 'PARTICIPANTES_INCLUIDOS' && x.valores?.dados) { x.status = 'FILA'; x.passo = 'valores'; x.pedidoEm = new Date().toISOString(); x.tentativas = 0; x.valores = { ...x.valores, salvar: true }; delete x.inicio; }
     }
     if (b.passo === 'valores') x.valores = { ...(x.valores || {}), resultado: etapa, feito: (b as any).feito || null, calculo: (b as any).calculo || null, semAvaliacao: !!(b as any).semAvaliacao, avisos: (b as any).avisos || [], at: new Date().toISOString() };
-    if (b.passo === 'imovel' && x.imovel?.cadastro) { x.imovel = { ...(x.imovel || {}), cadastroResultado: etapa, cadastroFeito: (b as any).feito || null, cadastroAvisos: (b as any).avisos || [], cadastroAt: new Date().toISOString() }; if (etapa === 'IMOVEL_CADASTRADO') { const depois = x.imovel.depoisValores && x.valores?.dados; delete x.imovel.cadastro; if (depois) { x.status = 'FILA'; x.passo = 'valores'; x.pedidoEm = new Date().toISOString(); x.tentativas = 0; x.valores = { ...x.valores, salvar: true }; delete x.inicio; } } }
+    // Fabio 09/12: "sempre que mexer em algum campo: recalcular os Valores da Operação e validar o checklist" → Valores salvos = checklist validado em seguida.
+    if (b.passo === 'valores' && etapa === 'VALORES_SALVOS') { x.status = 'FILA'; x.passo = 'checklist'; x.pedidoEm = new Date().toISOString(); x.tentativas = 0; x.checklist = { salvar: true, pedidoEm: new Date().toISOString(), por: 'CRM (depois dos Valores)' }; delete x.inicio; }
+    if (b.passo === 'imovel' && x.imovel?.cadastro) { x.imovel = { ...(x.imovel || {}), cadastroResultado: etapa, cadastroFeito: (b as any).feito || null, cadastroAvisos: (b as any).avisos || [], cadastroAt: new Date().toISOString() }; if (etapa === 'IMOVEL_CADASTRADO') { const depois = !!x.valores?.dados; delete x.imovel.cadastro; if (depois) { x.status = 'FILA'; x.passo = 'valores'; x.pedidoEm = new Date().toISOString(); x.tentativas = 0; x.valores = { ...x.valores, salvar: true }; delete x.inicio; } } }
     else if (b.passo === 'imovel') x.imovel = { ...(x.imovel || {}), resultado: etapa, dados: (b as any).imovel || null, avisos: (b as any).avisos || [], at: new Date().toISOString(), ...(etapa === 'IMOVEL_VINCULADO' ? { vinculadoEm: x.imovel?.vinculadoEm || new Date().toISOString() } : {}) };
     if (b.passo === 'complementar') x.complementar = { ...(x.complementar || {}), resultado: etapa, feito: (b as any).feito || null, avisos: (b as any).avisos || [], at: new Date().toISOString() };
     // Nova data de assinatura (veio dos Dados Adicionais): com o Complementar salvo, os Valores levam a proposta de volta pra "Negociada".
-    if (b.passo === 'complementar' && etapa === 'COMPLEMENTADO' && x.complementar.depoisValores && x.valores?.dados) { delete x.complementar.depoisValores; x.status = 'FILA'; x.passo = 'valores'; x.pedidoEm = new Date().toISOString(); x.tentativas = 0; x.valores = { ...x.valores, salvar: true }; delete x.inicio; }
+    if (b.passo === 'complementar' && etapa === 'COMPLEMENTADO' && x.valores?.dados) { delete x.complementar.depoisValores; x.status = 'FILA'; x.passo = 'valores'; x.pedidoEm = new Date().toISOString(); x.tentativas = 0; x.valores = { ...x.valores, salvar: true }; delete x.inicio; }
     x.fim = new Date().toISOString(); x.erro = b.erro || null; x.versaoExt = b.versao || null;
     if (Array.isArray(b.propostas)) x.propostas = b.propostas.slice(0, 20).map((p) => ({ numero: String(p?.numero || ''), linha: String(p?.linha || '').slice(0, 300) }));
     // Mais de uma proposta ativa: segue só a MAIS RECENTE (maior número sequencial da agência) e as outras ficam como estão (Fabio 18/11: "deixa as duas ativas e segue
@@ -400,6 +402,10 @@ async function reportEtapa0812(accountId: string, leadId: string, leadName: stri
       c.status = 'FILA'; c.passo = 'complementar'; c.pedidoEm = agora; c.tentativas = 0; delete c.inicio;
       c.complementar = { ...c.complementar, salvar: true, depoisValores: true, dados: { ...c.complementar.dados, agendamento: e.novaData, vencimento: mais30(e.novaData) } };
     }
+    // Fabio 09/12: mexeu em campo da proposta → recalcula os Valores (e, salvos, o checklist é validado). A nova data já passa pelo Complementar → Valores.
+    else if (ok && b.resultado?.salvo && ['convenio', 'dadosParticipantes', 'dadosAdicionais'].includes(b.passo) && c.valores?.dados) {
+      c.status = 'FILA'; c.passo = 'valores'; c.pedidoEm = agora; c.tentativas = 0; c.valores = { ...c.valores, salvar: true }; delete c.inicio;
+    }
   });
   const r = b.resultado || {}; const av = ((b.avisos || []) as string[]).length ? `\nAvisos do SIOPI: ${(b.avisos as string[]).join(' | ')}` : '';
   let txt = ''; let curto = '';
@@ -560,7 +566,7 @@ export async function dadosDosParticipantes(accountId: string, cf: Cf, st: Cf, f
 }
 
 /** Pede uma etapa de um passo só. Dados adicionais: as duas respostas são da EQUIPE; `novaData` refaz a data da assinatura e os Valores depois. Erro em texto. */
-export async function pedirEtapaSiopi(accountId: string, leadId: string, por: string, passo: string, d: { salvar?: boolean; alterarEtapa?: boolean; pendenciaJudicial?: string; imovelFinanciado?: string; novaData?: boolean; fgts3?: Record<string, string>; convenio?: { codigo?: string; empresa?: string; ler?: string } } = {}): Promise<string | null> {
+export async function pedirEtapaSiopi(accountId: string, leadId: string, por: string, passo: string, d: { salvar?: boolean; alterarEtapa?: boolean; pendenciaJudicial?: string; imovelFinanciado?: string; novaData?: boolean; fgts3?: Record<string, string>; convenio?: { codigo?: string; empresa?: string; ler?: string; trocar?: boolean } } = {}): Promise<string | null> {
   if (!ETAPAS_SIMPLES.includes(passo)) return 'Etapa desconhecida';
   const l = await prisma.lead.findFirst({ where: { id: leadId, accountId }, select: { customFields: true } });
   if (!l) return 'Lead não encontrado';
@@ -580,7 +586,7 @@ export async function pedirEtapaSiopi(accountId: string, leadId: string, por: st
     // Convênio de redução de taxa no SBPE (Fabio 09/12): tipo 90 Débito em conta, pacote básico do titular da conta CAIXA (quem tem o débito), sem condição especial.
     const dono = ((st.dadosParticipantes?.dados?.pessoas || []) as any[]).find((p) => p.debito);
     const cv = d.convenio || {};
-    e.dados = { tipo: '90', titularNome: dono?.nome || '', ...(cv.codigo ? { codigo: String(cv.codigo).replace(/\D/g, '').slice(0, 12) } : {}), ...(cv.empresa ? { empresa: String(cv.empresa).replace(/[^\d-]/g, '').slice(0, 20) } : {}), ...(cv.ler === 'autorizacao' ? { ler: 'autorizacao' } : {}) };
+    e.dados = { tipo: '90', titularNome: dono?.nome || '', ...(cv.codigo ? { codigo: String(cv.codigo).replace(/\D/g, '').slice(0, 12) } : {}), ...(cv.empresa ? { empresa: String(cv.empresa).replace(/[^\d-]/g, '').slice(0, 20) } : {}), ...(cv.ler === 'autorizacao' ? { ler: 'autorizacao' } : {}), ...(cv.trocar === true ? { trocar: true } : {}) };
   }
   if (passo === 'dadosParticipantes') {
     // A escolha do FGTS +3 anos fica no card: vale pras próximas rodadas.
