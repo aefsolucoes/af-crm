@@ -444,7 +444,7 @@ async function reportEtapa0812(accountId: string, leadId: string, leadName: stri
   }
   else if (b.passo === 'convenio') {
     const f = (r.feito || {}) as { campos?: Record<string, string>; pendentes?: string[] };
-    curto = `Convênio ${r.salvo ? 'GRAVADO' : 'preenchido, sem gravar'}${(f.pendentes || []).length ? ` — falta: ${f.pendentes!.join('; ')}` : ''}`;
+    curto = `Convênio ${r.salvo ? 'GRAVADO' : r.jaGravado ? (r.autorizacao ? 'já gravado — Autorização Gerencial lida' : 'já gravado (lido)') : 'preenchido, sem gravar'}${(f.pendentes || []).length ? ` — falta: ${f.pendentes!.join('; ')}` : ''}`;
     txt = `${curto}: ${Object.entries(f.campos || {}).map(([k, v]) => `${k} ${v}`).join('; ')}.${av}${tela?.texto ? `\n\n${tela.texto.slice(0, 2500)}` : ''}`;
   }
   else if (b.passo === 'checklist') { curto = r.salvo ? 'checklist validado — veja o resultado no card' : r.nunca ? 'checklist ainda não validado' : 'checklist lido'; txt = `Checklist de documentos ${r.salvo ? 'VALIDADO' : r.nunca ? 'ainda sem nenhuma validação' : 'lido (já tem validação)'}.${av}${tela?.texto && !r.nunca ? `\n\n${tela.texto.slice(0, 3000)}` : ''}`; }
@@ -560,7 +560,7 @@ export async function dadosDosParticipantes(accountId: string, cf: Cf, st: Cf, f
 }
 
 /** Pede uma etapa de um passo só. Dados adicionais: as duas respostas são da EQUIPE; `novaData` refaz a data da assinatura e os Valores depois. Erro em texto. */
-export async function pedirEtapaSiopi(accountId: string, leadId: string, por: string, passo: string, d: { salvar?: boolean; alterarEtapa?: boolean; pendenciaJudicial?: string; imovelFinanciado?: string; novaData?: boolean; fgts3?: Record<string, string>; convenio?: { codigo?: string; empresa?: string } } = {}): Promise<string | null> {
+export async function pedirEtapaSiopi(accountId: string, leadId: string, por: string, passo: string, d: { salvar?: boolean; alterarEtapa?: boolean; pendenciaJudicial?: string; imovelFinanciado?: string; novaData?: boolean; fgts3?: Record<string, string>; convenio?: { codigo?: string; empresa?: string; ler?: string } } = {}): Promise<string | null> {
   if (!ETAPAS_SIMPLES.includes(passo)) return 'Etapa desconhecida';
   const l = await prisma.lead.findFirst({ where: { id: leadId, accountId }, select: { customFields: true } });
   if (!l) return 'Lead não encontrado';
@@ -580,7 +580,7 @@ export async function pedirEtapaSiopi(accountId: string, leadId: string, por: st
     // Convênio de redução de taxa no SBPE (Fabio 09/12): tipo 90 Débito em conta, pacote básico do titular da conta CAIXA (quem tem o débito), sem condição especial.
     const dono = ((st.dadosParticipantes?.dados?.pessoas || []) as any[]).find((p) => p.debito);
     const cv = d.convenio || {};
-    e.dados = { tipo: '90', titularNome: dono?.nome || '', ...(cv.codigo ? { codigo: String(cv.codigo).replace(/\D/g, '').slice(0, 12) } : {}), ...(cv.empresa ? { empresa: String(cv.empresa).replace(/[^\d-]/g, '').slice(0, 20) } : {}) };
+    e.dados = { tipo: '90', titularNome: dono?.nome || '', ...(cv.codigo ? { codigo: String(cv.codigo).replace(/\D/g, '').slice(0, 12) } : {}), ...(cv.empresa ? { empresa: String(cv.empresa).replace(/[^\d-]/g, '').slice(0, 20) } : {}), ...(cv.ler === 'autorizacao' ? { ler: 'autorizacao' } : {}) };
   }
   if (passo === 'dadosParticipantes') {
     // A escolha do FGTS +3 anos fica no card: vale pras próximas rodadas.
