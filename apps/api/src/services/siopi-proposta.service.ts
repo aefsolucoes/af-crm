@@ -450,7 +450,8 @@ async function reportEtapa0812(accountId: string, leadId: string, leadName: stri
   }
   else if (b.passo === 'encaminhamento') {
     curto = 'Encaminhamento lido (nada enviado)';
-    if (r.clicou) curto = `Encaminhamento: cliquei o link da Validação${r.erroDaPagina ? ' — o SIOPI recusou' : ''}`;
+    if (r.clicou) curto = `Encaminhamento: cliquei o link da Validação${r.erroDaPagina ? ' — o SIOPI recusou' : r.formulario ? ' — formulário aberto, nada enviado' : ''}`;
+    if (r.encaminhado) curto = `ENCAMINHADA pra conformidade: ${(r.feito || {}).destino || ''} / ${(r.feito || {}).motivo || ''}`;
     txt = `${curto}${r.via ? ` — ${r.via}` : ''}.${r.erroDaPagina ? `\nO SIOPI respondeu: ${r.erroDaPagina}` : ''}${r.dialogo ? `\nJanela: ${r.dialogo}` : ''}${av}${tela?.texto ? `\n\n${tela.texto.slice(0, 2500)}` : ''}`;
   }
   else if (b.passo === 'convenio') {
@@ -571,7 +572,7 @@ export async function dadosDosParticipantes(accountId: string, cf: Cf, st: Cf, f
 }
 
 /** Pede uma etapa de um passo só. Dados adicionais: as duas respostas são da EQUIPE; `novaData` refaz a data da assinatura e os Valores depois. Erro em texto. */
-export async function pedirEtapaSiopi(accountId: string, leadId: string, por: string, passo: string, d: { salvar?: boolean; alterarEtapa?: boolean; pendenciaJudicial?: string; imovelFinanciado?: string; novaData?: boolean; fgts3?: Record<string, string>; convenio?: { codigo?: string; empresa?: string; ler?: string; trocar?: boolean }; via?: string; abrir?: boolean; confirmar?: boolean } = {}): Promise<string | null> {
+export async function pedirEtapaSiopi(accountId: string, leadId: string, por: string, passo: string, d: { salvar?: boolean; alterarEtapa?: boolean; pendenciaJudicial?: string; imovelFinanciado?: string; novaData?: boolean; fgts3?: Record<string, string>; convenio?: { codigo?: string; empresa?: string; ler?: string; trocar?: boolean }; via?: string; abrir?: boolean; confirmar?: boolean; destino?: string; motivo?: string; atestos?: boolean; observacao?: string } = {}): Promise<string | null> {
   if (!ETAPAS_SIMPLES.includes(passo)) return 'Etapa desconhecida';
   const l = await prisma.lead.findFirst({ where: { id: leadId, accountId }, select: { customFields: true } });
   if (!l) return 'Lead não encontrado';
@@ -581,7 +582,9 @@ export async function pedirEtapaSiopi(accountId: string, leadId: string, por: st
   // Encaminhamento pra conformidade: por ora SÓ LEITURA (enviar só com o OK do Fabio, e ainda não montado).
   const e: Cf = { salvar: !['situacao', 'encaminhamento'].includes(passo) && d.salvar === true, pedidoEm: new Date().toISOString(), por };
   if (passo === 'encaminhamento') {
-    e.dados = { via: ['rapido', 'validacao'].includes(String(d.via)) ? d.via : 'menu', abrir: d.abrir === true, confirmar: d.confirmar === true };
+    e.dados = { via: ['rapido', 'validacao'].includes(String(d.via)) ? d.via : 'menu', abrir: d.abrir === true, confirmar: d.confirmar === true,
+      ...(d.confirmar ? { destino: String(d.destino || '').replace(/\D/g, '').slice(0, 6), motivo: String(d.motivo || '').replace(/\D/g, '').slice(0, 2), atestos: d.atestos === true, observacao: String(d.observacao || '').slice(0, 400) } : {}) };
+    if (d.confirmar && (!e.dados.destino || !e.dados.motivo || !e.dados.atestos)) return 'Pra encaminhar: destino, motivo e as duas declarações do CCA (atestos) com o OK do Fabio';
     if (d.confirmar) await note(leadId, `🏠 SIOPI — proposta ${st.escolhida}: ENCAMINHAR pra conformidade pelo link da Validação da Proposta (${por}, com o OK do Fabio).`);
   }
   if (passo === 'dadosAdicionais') {
