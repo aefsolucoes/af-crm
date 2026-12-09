@@ -570,7 +570,7 @@ export async function dadosDosParticipantes(accountId: string, cf: Cf, st: Cf, f
 }
 
 /** Pede uma etapa de um passo só. Dados adicionais: as duas respostas são da EQUIPE; `novaData` refaz a data da assinatura e os Valores depois. Erro em texto. */
-export async function pedirEtapaSiopi(accountId: string, leadId: string, por: string, passo: string, d: { salvar?: boolean; alterarEtapa?: boolean; pendenciaJudicial?: string; imovelFinanciado?: string; novaData?: boolean; fgts3?: Record<string, string>; convenio?: { codigo?: string; empresa?: string; ler?: string; trocar?: boolean }; via?: string } = {}): Promise<string | null> {
+export async function pedirEtapaSiopi(accountId: string, leadId: string, por: string, passo: string, d: { salvar?: boolean; alterarEtapa?: boolean; pendenciaJudicial?: string; imovelFinanciado?: string; novaData?: boolean; fgts3?: Record<string, string>; convenio?: { codigo?: string; empresa?: string; ler?: string; trocar?: boolean }; via?: string; abrir?: boolean } = {}): Promise<string | null> {
   if (!ETAPAS_SIMPLES.includes(passo)) return 'Etapa desconhecida';
   const l = await prisma.lead.findFirst({ where: { id: leadId, accountId }, select: { customFields: true } });
   if (!l) return 'Lead não encontrado';
@@ -579,7 +579,7 @@ export async function pedirEtapaSiopi(accountId: string, leadId: string, por: st
   if (ocupada(st)) return 'A extensão já está com a proposta deste card';
   // Encaminhamento pra conformidade: por ora SÓ LEITURA (enviar só com o OK do Fabio, e ainda não montado).
   const e: Cf = { salvar: !['situacao', 'encaminhamento'].includes(passo) && d.salvar === true, pedidoEm: new Date().toISOString(), por };
-  if (passo === 'encaminhamento') e.dados = { via: d.via === 'rapido' ? 'rapido' : 'menu' };
+  if (passo === 'encaminhamento') e.dados = { via: d.via === 'rapido' ? 'rapido' : 'menu', abrir: d.abrir === true };
   if (passo === 'dadosAdicionais') {
     const sn = (v: unknown) => v === 'S' || v === 'N';
     if (!sn(d.pendenciaJudicial) || !sn(d.imovelFinanciado)) return 'Responda as duas: existe pendência judicial no imóvel? O imóvel está financiado (ou quita contrato anterior)?';
