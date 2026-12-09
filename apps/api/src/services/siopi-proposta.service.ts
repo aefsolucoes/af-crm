@@ -420,7 +420,11 @@ async function reportEtapa0812(accountId: string, leadId: string, leadName: stri
     curto = r.parouNaPergunta ? 'Reserva Orçamentária: parou na pergunta do SIOPI' : `Reserva Orçamentária ${r.salvo ? `solicitada (${r.botao || 'botão'})` : 'lida'}`;
     txt = `${curto}.${r.parouNaPergunta ? `\nPergunta: ${r.parouNaPergunta}` : ''}${av}${tela?.texto ? `\n\n${tela.texto.slice(0, 3000)}` : ''}`;
   }
-  else if (b.passo === 'convenio') { curto = 'Convênio lido (nada gravado)'; txt = `${curto}.${av}${tela?.texto ? `\n\n${tela.texto.slice(0, 3000)}` : ''}`; }
+  else if (b.passo === 'convenio') {
+    const f = (r.feito || {}) as { campos?: Record<string, string>; pendentes?: string[] };
+    curto = `Convênio ${r.salvo ? 'GRAVADO' : 'preenchido, sem gravar'}${(f.pendentes || []).length ? ` — falta: ${f.pendentes!.join('; ')}` : ''}`;
+    txt = `${curto}: ${Object.entries(f.campos || {}).map(([k, v]) => `${k} ${v}`).join('; ')}.${av}${tela?.texto ? `\n\n${tela.texto.slice(0, 2500)}` : ''}`;
+  }
   else if (b.passo === 'checklist') { curto = r.salvo ? 'checklist validado — veja o resultado no card' : r.nunca ? 'checklist ainda não validado' : 'checklist lido'; txt = `Checklist de documentos ${r.salvo ? 'VALIDADO' : r.nunca ? 'ainda sem nenhuma validação' : 'lido (já tem validação)'}.${av}${tela?.texto && !r.nunca ? `\n\n${tela.texto.slice(0, 3000)}` : ''}`; }
   else { curto = r.existe ? 'avaliação da operação (PF3) na proposta' : 'ainda sem a avaliação da operação (PF3)'; txt = r.existe ? `Avaliação da Operação (PF3) ${r.recuperada ? 'RECUPERADA do SIRIC' : 'já está na proposta'}.${tela?.texto ? `\n\n${tela.texto.slice(0, 2500)}` : ''}` : 'a proposta ainda não tem a Avaliação da Operação (PF3). Ela é feita no SIRIC; depois o CRM recupera.'; }
   await note(leadId, `🏠 SIOPI — proposta ${x.escolhida || ''} (${b.passo}): ${txt}`);
@@ -549,6 +553,11 @@ export async function pedirEtapaSiopi(accountId: string, leadId: string, por: st
     e.respostas = [{ nome: 'pendência judicial', rotulo: 'Pend[êe]ncia Judicial', valor: d.pendenciaJudicial }, { nome: 'imóvel financiado', rotulo: 'Aquisi[çc][ãa]o de Im[óo]vel Financiado', valor: d.imovelFinanciado }];
     e.alterarEtapa = d.alterarEtapa === true;
     if (d.novaData && d.salvar) { if (!st.complementar?.dados || !st.valores?.dados) return 'Sem o Complementar Dados/Valores anteriores pra refazer a data'; e.novaData = assinaturaAte10(); }
+  }
+  if (passo === 'convenio') {
+    // Convênio de redução de taxa no SBPE (Fabio 09/12): tipo 90 Débito em conta, pacote básico do titular da conta CAIXA (quem tem o débito), sem condição especial.
+    const dono = ((st.dadosParticipantes?.dados?.pessoas || []) as any[]).find((p) => p.debito);
+    e.dados = { tipo: '90', titularNome: dono?.nome || '' };
   }
   if (passo === 'dadosParticipantes') {
     // A escolha do FGTS +3 anos fica no card: vale pras próximas rodadas.
