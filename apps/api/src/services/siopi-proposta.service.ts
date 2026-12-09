@@ -52,6 +52,16 @@ export function assinaturaDaProposta(limite?: string): string {
   while ([0, 6].includes(x.getUTCDay())) x.setUTCDate(x.getUTCDate() - 1);
   return x.toLocaleDateString('pt-BR', { timeZone: 'UTC' });
 }
+/** A menor data limite de assinatura que o SIOPI mostrou: a da Validação da Proposta ("A data limite para assinar a proposta é 17/12/2026") e o
+ *  "Limite do Agendamento da Assinatura" da Situação (03/01/2027 na Fernanda — a da validação é a que barra). Pura. */
+export function limiteDaAssinatura(st: Cf): string | undefined {
+  const ds: string[] = [];
+  const m = JSON.stringify(st.validacaoProposta?.resultado || '').match(/data limite para assinar a proposta [ée]\s*(\d{2}\/\d{2}\/\d{4})/i);
+  if (m) ds.push(m[1]);
+  if (/^\d{2}\/\d{2}\/\d{4}$/.test(String(st.situacao?.resultado?.limite || ''))) ds.push(String(st.situacao.resultado.limite));
+  const k = (x: string) => x.split('/').reverse().join('');
+  return ds.sort((a, b) => k(a).localeCompare(k(b)))[0];
+}
 /** dd/mm/aaaa + 30 dias (1º encargo, Fabio 18/11). Pura. */
 export function mais30(data: string): string {
   const [d, m, a] = data.split('/').map(Number);
@@ -257,7 +267,7 @@ export async function pedirComplementarSiopi(accountId: string, leadId: string, 
   if (!(fin > 0) || !(cv > 0)) return 'Falta o valor do financiamento ou do imóvel no card';
   const br = (n: number) => n.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   // Assinatura: o Fabio pediu 15 dias, mas o SIOPI só aceita até 10 ("DATA DE AGENDAMENTO DA ASSINATURA SUPERA LIMITE DE 10 DIAS", 18/11) → o último dia útil em até 10 dias.
-  const ag = d.agendamento && /^\d{2}\/\d{2}\/\d{4}$/.test(d.agendamento) ? d.agendamento : assinaturaDaProposta(st.limiteAssinatura || st.situacao?.resultado?.limite);
+  const ag = d.agendamento && /^\d{2}\/\d{2}\/\d{4}$/.test(d.agendamento) ? d.agendamento : assinaturaDaProposta(limiteDaAssinatura(st));
   // 1º encargo = 30 dias depois da assinatura (Fabio 18/11); unidade de cobrança = agência + dígito pela lupa (padrão: 3444 Planaltina de Goiás, SR 2639 Brasília Norte/DF);
   // UF/município do imóvel = os do laudo/imóvel (DF → Brasília); situações especiais 117, 132 e 791 (Fabio 18/11).
   const venc = mais30(ag);
@@ -378,9 +388,6 @@ async function reportEtapa0812(accountId: string, leadId: string, leadName: stri
   const x = await salvarP(leadId, (c) => {
     c.status = ok ? etapa : 'ERRO'; c.fim = agora; c.erro = b.erro || null; c.versaoExt = b.versao || null;
     if (tela) c.ultimaTela = { at: agora, passo: b.passo, ...tela };
-    // Data limite da assinatura que o SIOPI informa (Validação da Proposta / Situação) — o Complementar Dados não agenda depois dela (Fabio 09/12).
-    const lim = (String(tela?.texto || '').match(/(?:data limite para assinar a proposta [ée]|Limite do Agendamento da Assinatura:)\s*(\d{2}\/\d{2}\/\d{4})/i) || [])[1] || (b.passo === 'situacao' && /^\d{2}\/\d{2}\/\d{4}$/.test(String(b.resultado?.limite || '')) ? String(b.resultado.limite) : '');
-    if (lim) c.limiteAssinatura = lim;
     if (b.passo === 'documentos') {
       const rs = (Array.isArray(b.itens) ? b.itens : []) as any[];
       c.documentos = { ...(c.documentos || {}), resultado: etapa, at: agora, plano: ((c.documentos?.plano || []) as ItemPlano[]).map((i) => { const r = rs.find((y) => y?.chave === i.chave); return r ? { ...i, resultado: String(r.resultado), erro: r.erro ? String(r.erro).slice(0, 300) : null } : i; }) };
@@ -567,7 +574,7 @@ export async function pedirEtapaSiopi(accountId: string, leadId: string, por: st
     if (d.alterarEtapa && !d.salvar) return 'Voltar a etapa já altera a proposta — só com salvar';
     e.respostas = [{ nome: 'pendência judicial', rotulo: 'Pend[êe]ncia Judicial', valor: d.pendenciaJudicial }, { nome: 'imóvel financiado', rotulo: 'Aquisi[çc][ãa]o de Im[óo]vel Financiado', valor: d.imovelFinanciado }];
     e.alterarEtapa = d.alterarEtapa === true;
-    if (d.novaData && d.salvar) { if (!st.complementar?.dados || !st.valores?.dados) return 'Sem o Complementar Dados/Valores anteriores pra refazer a data'; e.novaData = assinaturaDaProposta(st.limiteAssinatura || st.situacao?.resultado?.limite); }
+    if (d.novaData && d.salvar) { if (!st.complementar?.dados || !st.valores?.dados) return 'Sem o Complementar Dados/Valores anteriores pra refazer a data'; e.novaData = assinaturaDaProposta(limiteDaAssinatura(st)); }
   }
   if (passo === 'convenio') {
     // Convênio de redução de taxa no SBPE (Fabio 09/12): tipo 90 Débito em conta, pacote básico do titular da conta CAIXA (quem tem o débito), sem condição especial.
