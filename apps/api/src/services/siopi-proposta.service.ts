@@ -560,7 +560,7 @@ export async function dadosDosParticipantes(accountId: string, cf: Cf, st: Cf, f
 }
 
 /** Pede uma etapa de um passo só. Dados adicionais: as duas respostas são da EQUIPE; `novaData` refaz a data da assinatura e os Valores depois. Erro em texto. */
-export async function pedirEtapaSiopi(accountId: string, leadId: string, por: string, passo: string, d: { salvar?: boolean; alterarEtapa?: boolean; pendenciaJudicial?: string; imovelFinanciado?: string; novaData?: boolean; fgts3?: Record<string, string> } = {}): Promise<string | null> {
+export async function pedirEtapaSiopi(accountId: string, leadId: string, por: string, passo: string, d: { salvar?: boolean; alterarEtapa?: boolean; pendenciaJudicial?: string; imovelFinanciado?: string; novaData?: boolean; fgts3?: Record<string, string>; convenio?: { codigo?: string; empresa?: string } } = {}): Promise<string | null> {
   if (!ETAPAS_SIMPLES.includes(passo)) return 'Etapa desconhecida';
   const l = await prisma.lead.findFirst({ where: { id: leadId, accountId }, select: { customFields: true } });
   if (!l) return 'Lead não encontrado';
@@ -579,7 +579,8 @@ export async function pedirEtapaSiopi(accountId: string, leadId: string, por: st
   if (passo === 'convenio') {
     // Convênio de redução de taxa no SBPE (Fabio 09/12): tipo 90 Débito em conta, pacote básico do titular da conta CAIXA (quem tem o débito), sem condição especial.
     const dono = ((st.dadosParticipantes?.dados?.pessoas || []) as any[]).find((p) => p.debito);
-    e.dados = { tipo: '90', titularNome: dono?.nome || '' };
+    const cv = d.convenio || {};
+    e.dados = { tipo: '90', titularNome: dono?.nome || '', ...(cv.codigo ? { codigo: String(cv.codigo).replace(/\D/g, '').slice(0, 12) } : {}), ...(cv.empresa ? { empresa: String(cv.empresa).replace(/[^\d-]/g, '').slice(0, 20) } : {}) };
   }
   if (passo === 'dadosParticipantes') {
     // A escolha do FGTS +3 anos fica no card: vale pras próximas rodadas.
