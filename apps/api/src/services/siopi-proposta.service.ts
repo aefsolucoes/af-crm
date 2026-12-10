@@ -11,7 +11,7 @@ import type { ItemPlano } from './siopi-documentos.service';
 type Cf = Record<string, any>;
 const LEASE_MS = 10 * 60_000;
 /** Etapas de um passo só (08/12): situação (só leitura), dados adicionais do imóvel, checklist e avaliação da operação; 09/12: dados de cada participante. */
-const ETAPAS_SIMPLES = ['situacao', 'dadosAdicionais', 'checklist', 'avaliacao', 'dadosParticipantes', 'financiamentosAtivos', 'pesquisaCadastral', 'pesquisaManual', 'validacaoProposta', 'reservaOrcamentaria', 'convenio', 'encaminhamento'];
+const ETAPAS_SIMPLES = ['situacao', 'dadosAdicionais', 'checklist', 'avaliacao', 'dadosParticipantes', 'financiamentosAtivos', 'pesquisaCadastral', 'pesquisaManual', 'validacaoProposta', 'reservaOrcamentaria', 'convenio', 'encaminhamento', 'sictd'];
 
 async function salvarP(leadId: string, mut: (c: Cf) => void): Promise<Cf> {
   const l = await prisma.lead.findUnique({ where: { id: leadId }, select: { customFields: true } });
@@ -514,6 +514,11 @@ async function reportEtapa0812(accountId: string, leadId: string, leadName: stri
     curto = `Convênio ${r.excluido ? 'EXCLUÍDO' : r.semConvenio ? 'não estava na proposta' : r.salvo ? 'GRAVADO' : r.jaGravado ? (r.autorizacao ? 'já gravado — Autorização Gerencial lida' : 'já gravado (lido)') : 'preenchido, sem gravar'}${(f.pendentes || []).length ? ` — falta: ${f.pendentes!.join('; ')}` : ''}`;
     txt = `${curto}: ${Object.entries(f.campos || {}).map(([k, v]) => `${k} ${v}`).join('; ')}.${av}${tela?.texto ? `\n\n${tela.texto.slice(0, 2500)}` : ''}`;
   }
+  else if (b.passo === 'sictd') {
+    const f = (r.feito || {}) as Record<string, string>;
+    curto = r.salvo ? `SICTD: apertei Próximo — ${r.mudou ? `abriu "${r.titulo || 'a tela seguinte'}"` : 'a tela não mudou'}` : 'SICTD: dossiê preenchido e conferido (nada criado)';
+    txt = `${curto}: ${Object.entries(f).map(([k, v]) => `${k} ${v}`).join('; ')}.${r.dialogo ? `\nJanela: ${r.dialogo}` : ''}${r.toast ? `\nAviso do SICTD: ${r.toast}` : ''}${av}${tela?.texto ? `\n\n${tela.texto.slice(0, 3500)}` : ''}`;
+  }
   else if (b.passo === 'checklist') { curto = r.salvo ? 'checklist validado — veja o resultado no card' : r.nunca ? 'checklist ainda não validado' : 'checklist lido'; txt = `Checklist de documentos ${r.salvo ? 'VALIDADO' : r.nunca ? 'ainda sem nenhuma validação' : 'lido (já tem validação)'}.${av}${tela?.texto && !r.nunca ? `\n\n${tela.texto.slice(0, 3000)}` : ''}`; }
   else { curto = r.existe ? 'avaliação da operação (PF3) na proposta' : 'ainda sem a avaliação da operação (PF3)'; txt = r.existe ? `Avaliação da Operação (PF3) ${r.recuperada ? 'RECUPERADA do SIRIC' : 'já está na proposta'}.${tela?.texto ? `\n\n${tela.texto.slice(0, 2500)}` : ''}` : 'a proposta ainda não tem a Avaliação da Operação (PF3). Ela é feita no SIRIC; depois o CRM recupera.'; }
   if (b.passo === 'validacaoProposta' && x.passo === 'complementar' && x.pedidoEm === agora && Array.isArray(x.autoComplementar)) {
@@ -656,6 +661,21 @@ export async function pedirEtapaSiopi(accountId: string, leadId: string, por: st
     if (d.confirmar && (!e.dados.destino || !e.dados.motivo || !e.dados.atestos)) return 'Pra encaminhar: destino, motivo e as duas declarações do CCA (atestos) com o OK do Fabio';
     if (d.confirmar) await note(leadId, `🏠 SIOPI — proposta ${st.escolhida}: ENCAMINHAR pra conformidade pelo link da Validação da Proposta (${por}, com o OK do Fabio).`);
   }
+  if (passo === 'sictd') {
+    // SICTD (Fabio 10/12: "a extensão que irá digitar, já cria a extensão para criar"): depois do SIOPI encaminhado, a Captura de Dossiê no SICTD — convênio
+    // 77001-9, "Dossiê CCA - Habitacional" / "Carta de Crédito SBPE", CPF do PROPONENTE da proposta + "Contrato Habitacional e DV" (o N° do Contrato do SIOPI,
+    // 13 dígitos). Sem `salvar` a extensão só preenche e confere; com `salvar` aperta Próximo (cria o dossiê) e traz a tela seguinte.
+    const contrato = String(st.situacao?.resultado?.contrato || '').replace(/\D/g, '');
+    if (contrato.length !== 13) return 'Sem o N° do Contrato da proposta (13 dígitos) — rode a Situação da proposta antes';
+    const sem = (s: unknown) => String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/\s+/g, ' ').trim().toUpperCase();
+    const prop = ((st.participantes?.lista || []) as any[]).find((p) => /^Proponente/i.test(String(p?.papel || '')));
+    const comp = ((st.dadosParticipantes?.dados?.pessoas || []) as any[]).filter((p) => p.papel === 'COMPRADOR' && String(p.cpf || '').replace(/\D/g, '').length === 11);
+    const quem = (prop && comp.find((p) => sem(p.nome) === sem(prop.nome))) || (prop && comp.find((p) => String(p.cpf).replace(/\D/g, '').slice(-2) === String(prop.cpf || '').replace(/\D/g, '').slice(-2))) || comp.find((p) => p.debito) || null;
+    const cpf = String(quem?.cpf || cpfsDaProposta((l.customFields || {}) as Cf)[0] || '').replace(/\D/g, '');
+    if (cpf.length !== 11) return 'Sem o CPF do proponente da proposta';
+    e.dados = { convenio: '77001-9', processo: 'Dossiê CCA - Habitacional', modalidade: 'Carta de Crédito SBPE', cpf, nome: quem?.nome || prop?.nome || '', contrato };
+    if (e.salvar) await note(leadId, `🏠 SICTD — proposta ${st.escolhida}: criar o dossiê (Dossiê CCA - Habitacional / Carta de Crédito SBPE, proponente ${String(e.dados.nome).split(' ')[0] || '?'} CPF final ${cpf.slice(-2)}, contrato ${contrato}) — ${por}.`);
+  }
   if (passo === 'dadosAdicionais') {
     const sn = (v: unknown) => v === 'S' || v === 'N';
     if (!sn(d.pendenciaJudicial) || !sn(d.imovelFinanciado)) return 'Responda as duas: existe pendência judicial no imóvel? O imóvel está financiado (ou quita contrato anterior)?';
@@ -685,7 +705,7 @@ export async function pedirEtapaSiopi(accountId: string, leadId: string, por: st
     await note(leadId, `🏠 SIOPI — proposta ${st.escolhida}: dados dos participantes na fila (${por}, ${e.salvar ? 'GRAVAR' : 'só conferir'}):\n${r.resumo.join('\n')}`);
   }
   await salvarP(leadId, (x) => { x.status = 'FILA'; x.passo = passo; x.pedidoEm = new Date().toISOString(); x.por = por; x.tentativas = 0; x[passo] = e; delete x.inicio; });
-  if (e.salvar) await note(leadId, `🏠 SIOPI — proposta ${st.escolhida}: ${passo} na fila (${por}, GRAVAR)${e.novaData ? `; nova assinatura ${e.novaData}, 1º encargo ${mais30(e.novaData)}, e os Valores de novo` : ''}.`);
+  if (e.salvar && passo !== 'sictd') await note(leadId, `🏠 SIOPI — proposta ${st.escolhida}: ${passo} na fila (${por}, GRAVAR)${e.novaData ? `; nova assinatura ${e.novaData}, 1º encargo ${mais30(e.novaData)}, e os Valores de novo` : ''}.`);
   return null;
 }
 
