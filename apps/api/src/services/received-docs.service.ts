@@ -31,7 +31,7 @@ function folderNameFor(lead: { name: string; customFields: unknown }): string {
 }
 
 export const DOC_PROMPT = `Este arquivo foi enviado por um cliente de crédito imobiliário (financiamento ou crédito com garantia de imóvel). Diga qual documento é.
-Responda SOMENTE em uma linha, em CAIXA ALTA, sem acento. O nome do documento, de preferência um destes: RG, CNH, CPF, AUTORIZACAO SCR BACEN (formulário de autorização de consulta ao SCR do Banco Central, com ou sem assinatura), AUTORIZACAO USECASA (formulário "Autorização do(s) Cliente(s) para USECASA - Crédito com Garantia do Imóvel" do Santander, com ou sem assinatura do gov.br), CERTIDAO DE NASCIMENTO, CERTIDAO DE CASAMENTO, COMPROVANTE DE RESIDENCIA, CONTRACHEQUE, EXTRATO BANCARIO, IMPOSTO DE RENDA, RECIBO IMPOSTO DE RENDA, CTPS, EXTRATO FGTS, HISTORICO INSS, CND IPTU (SOMENTE a certidão negativa de débitos do IPTU emitida pela prefeitura — documento escrito "Certidão"), GUIA IPTU (guia/carnê de PAGAMENTO do IPTU: parcelas com vencimento e código de barras — NÃO é certidão), CAPA IPTU (capa do carnê/IPTU com as metragens e a inscrição imobiliária), SALDO DEVEDOR (print/extrato do app ou site do banco mostrando o saldo devedor do financiamento do imóvel), DESCRITIVO DA PARCELA (extrato/demonstrativo das PRESTAÇÕES do financiamento do imóvel emitido pelo banco: dados do contrato — prazo, taxa, sistema de amortização — e a lista das últimas parcelas com vencimento, pagamento e valores; mesmo que também mostre o saldo, é DESCRITIVO DA PARCELA; NÃO é extrato bancário), CERTIDAO DE ONUS (SOMENTE a emitida pelo CARTORIO DE REGISTRO DE IMOVEIS: ônus reais, negativa de ônus ou inteiro teor da matrícula), CERTIDAO DE CADASTRO IMOBILIARIO (certidão da PREFEITURA/município com a inscrição imobiliária, proprietários e endereço do imóvel — NÃO é do cartório e NUNCA é certidão de ônus), MATRICULA DO IMOVEL, CONTRATO SOCIAL, CARTAO CNPJ, DEFIS, PGDAS, DECORE, SIMULACAO.
+Responda SOMENTE em uma linha, em CAIXA ALTA, sem acento. O nome do documento, de preferência um destes: RG, CNH, CPF, AUTORIZACAO SCR BACEN (formulário de autorização de consulta ao SCR do Banco Central, com ou sem assinatura), AUTORIZACAO USECASA (formulário "Autorização do(s) Cliente(s) para USECASA - Crédito com Garantia do Imóvel" do Santander, com ou sem assinatura do gov.br), CERTIDAO DE NASCIMENTO, CERTIDAO DE CASAMENTO, COMPROVANTE DE RESIDENCIA, CONTRACHEQUE, EXTRATO BANCARIO, IMPOSTO DE RENDA, RECIBO IMPOSTO DE RENDA, CTPS, EXTRATO FGTS, HISTORICO INSS, CND IPTU (SOMENTE a certidão negativa de débitos do IPTU emitida pela prefeitura — documento escrito "Certidão"), GUIA IPTU (guia/carnê de PAGAMENTO do IPTU: parcelas com vencimento e código de barras — NÃO é certidão), CAPA IPTU (capa do carnê/IPTU com as metragens e a inscrição imobiliária), SALDO DEVEDOR (print/extrato do app ou site do banco mostrando o saldo devedor do financiamento do imóvel), DESCRITIVO DA PARCELA (extrato/demonstrativo das PRESTAÇÕES do financiamento do imóvel emitido pelo banco: dados do contrato — prazo, taxa, sistema de amortização — e a lista das últimas parcelas com vencimento, pagamento e valores; mesmo que também mostre o saldo, é DESCRITIVO DA PARCELA; NÃO é extrato bancário), CERTIDAO DE ONUS (SOMENTE a emitida pelo CARTORIO DE REGISTRO DE IMOVEIS: ônus reais, negativa de ônus ou inteiro teor da matrícula), CERTIDAO DE CADASTRO IMOBILIARIO (certidão da PREFEITURA/município com a inscrição imobiliária, proprietários e endereço do imóvel — NÃO é do cartório e NUNCA é certidão de ônus), MATRICULA DO IMOVEL, CONTRATO SOCIAL, CARTAO CNPJ, DEFIS, PGDAS, DECORE, SIMULACAO, PESQUISA CADASTRAL (resultado da "Pesquisa Cadastral"/"Pesquisa Cadastral Simplificada" do CAIXA AQUI, SIPES, SICOW ou CONRES: restrições SERASA/SPC/protestos de um CPF, com ocorrências ou "NADA CONSTA").
 Guia para NÃO confundir (aprendido com arquivos reais de clientes — Fabio 19/10):
 - CERTIDAO DE ONUS e MATRICULA DO IMOVEL são SÓ do CARTÓRIO de Registro de Imóveis (matrícula, registros R-, averbações AV-, selo/QR do Registro de Imóveis). Só use esses dois nomes com CERTEZA.
 - CERTIDAO DE CADASTRO IMOBILIARIO = PREFEITURA, com inscrição imobiliária, proprietários e endereço (não é do cartório).
@@ -41,6 +41,7 @@ Guia para NÃO confundir (aprendido com arquivos reais de clientes — Fabio 19/
 - Foto CORTADA, parcial ou ilegível em que você não tem certeza do que é: escreva DOCUMENTO NAO IDENTIFICADO (e, se der, a pista: "DOCUMENTO NAO IDENTIFICADO IPTU") — NUNCA force CERTIDAO DE ONUS, MATRICULA DO IMOVEL ou CND IPTU na dúvida.
 - O titular é a pessoa a quem o documento pertence — NUNCA o escrevente, oficial, cartório, juiz, prefeito ou quem assina.
 - RG/carteira de identidade: o lado da FOTO costuma ter só a ASSINATURA do titular (letra cursiva) — assinatura NÃO é o nome (Fabio 24/11: "Nildinete" virou "MILDUNETE SOUZA PINTO" lendo a assinatura). O titular é só o nome IMPRESSO (no RG de SP fica no verso, com a filiação); sem nome impresso, escreva só "RG".
+- PESQUISA CADASTRAL (Fabio 10/12): o titular é o "Nome do Cliente" impresso. "USO INTERNO DO CORRESPONDENTE" é MARCA D'ÁGUA, nunca o nome nem o tipo; protesto/SERASA na pesquisa NÃO faz dela CONSULTA SERASA nem SALDO DEVEDOR. "Nome do Cliente" em branco: titular = "CPF " + os 11 dígitos do CPF/CNPJ impresso (ex.: "PESQUISA CADASTRAL | CPF 12345678901").
 Se for outro documento, use um nome curto que o descreva (até 4 palavras).
 Depois do nome do documento, coloque " | " e o nome completo do titular como aparece no documento (a pessoa a quem ele pertence). Se não aparecer nome de pessoa, escreva só o nome do documento.
 Exemplos: "CNH | JOAO CARLOS DA SILVA", "CONTRACHEQUE | MARIA SOUZA", "CND IPTU".
@@ -298,8 +299,13 @@ export async function getDocInfo(accountId: string, leadId: string, atts: Attach
     const relerProtegido = String(cache[att.id] || '').startsWith('PROTEGIDO|') && !!protAntes[att.id] && !protAntes[att.id].relido;
     // Foto de matrícula/ônus lida antes da regra das folhas (05/11): relê 1x pra saber a folha.
     const relerFolha = /^image\//.test(att.mimeType) && ehMatriculaTipo(String(cache[att.id] || '').split('|')[0]) && String(cache[att.id] || '').split('|').length < 3;
-    if (cache[att.id] && !relerProtegido && !relerFolha) continue;
-    const info = await classifyDocument(accountId, att).catch(() => undefined);
+    // "Caixa Aqui - Pesquisa Cadastral Simplificada …" lida antes da regra de 10/12 (virou "CPF USO INTERNO", "CONSULTA SERASA", "SALDO DEVEDOR"): relê 1x.
+    const ehPesquisa = /PESQUISA CADASTRAL/i.test(String(att.fileName || '').normalize('NFD').replace(/[\u0300-\u036f]/g, ''));
+    const relerPesquisa = ehPesquisa && !!cache[att.id] && !String(cache[att.id]).startsWith('PESQUISA CADASTRAL');
+    if (cache[att.id] && !relerProtegido && !relerFolha && !relerPesquisa) continue;
+    let info = await classifyDocument(accountId, att).catch(() => undefined);
+    // O nome "Pesquisa Cadastral" vem do próprio Caixa Aqui: lida como outra coisa, fica PESQUISA CADASTRAL com o titular que a IA achou.
+    if (ehPesquisa && info && !/^PESQUISA CADASTRAL/.test(info.type)) info = { type: 'PESQUISA CADASTRAL', ...(info.holder && !/USO INTERNO/.test(info.holder) ? { holder: info.holder } : {}) };
     if (relerProtegido) {
       relidos.set(att.id, info && !info.protegido ? info : null);
       changed = true;
@@ -397,6 +403,15 @@ async function organizeLead(lead: {
   const cf = { ...((freshLead?.customFields as Record<string, unknown>) || {}) };
   const vendedores = isHab ? vendedoresDoImovel(cf) : [];
   aplicarConferencia(docInfo, (cf._docReview || {}) as Record<string, any>, [...buyers, ...vendedores]); // nome e pasta pela leitura da conferência quando ela é melhor (Fabio 24/11)
+  // Documento só com o CPF, sem nome impresso (pesquisa cadastral do João Pedro, Fabio 10/12): o titular é quem tem esse CPF no card (comprador ou vendedor).
+  try {
+    const { pessoasDosDocumentos } = await import('./siopi-documentos.service');
+    const ps = pessoasDosDocumentos(cf as any);
+    for (const [id, i] of Object.entries(docInfo)) {
+      const d = String(i?.holder || '').replace(/\D/g, '');
+      if (i && /^CPF\b/i.test(String(i.holder || '')) && d.length === 11) { const p = ps.find((x) => x.cpf === d); docInfo[id] = p ? { ...i, holder: String(p.nome).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase() } : { type: i.type }; }
+    }
+  } catch { /* fica como leu */ }
   if (!files.length) {
     await gravarChaves(lead.id, { _driveOrganizedAt: new Date().toISOString() });
     if (opts.nota !== false) await prisma.note.create({ data: { leadId: lead.id, type: 'COMMENT', content: '📁 Card em Documentação Recebida, mas nenhum documento do cliente foi encontrado no Drive (anexos do WhatsApp). A pasta não foi organizada automaticamente.' } });
