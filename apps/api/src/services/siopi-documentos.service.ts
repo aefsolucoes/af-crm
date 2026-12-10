@@ -292,7 +292,7 @@ export async function arquivoDoPlano(accountId: string, leadId: string, chave: s
 }
 
 /** Põe um arquivo (PDF ou imagem, numa folha A4) no fim do PDF `out`. */
-async function juntarNoPdf(out: import('pdf-lib').PDFDocument, b: Buffer, m: string): Promise<number> {
+export async function juntarNoPdf(out: import('pdf-lib').PDFDocument, b: Buffer, m: string): Promise<number> {
   const { PDFDocument } = await import('pdf-lib');
   if (m === 'application/pdf') { const src = await PDFDocument.load(b, { ignoreEncryption: true }); const ps = await out.copyPages(src, src.getPageIndices()); ps.forEach((p) => out.addPage(p)); return ps.length; }
   const img = m === 'image/png' ? await out.embedPng(b) : await out.embedJpg(b); const k = Math.min(1, 800 / img.height, 560 / img.width);

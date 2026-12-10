@@ -155,7 +155,7 @@ export async function proximaPropostaSiopi(accountId: string): Promise<any | nul
       if (!st.escolhida) { await salvarP(id, (x) => { x.status = 'ERRO'; x.erro = 'sem a proposta escolhida'; x.fim = new Date().toISOString(); }); continue; }
       const e = st[st.passo] || {};
       await salvarP(id, (x) => { x.status = 'RODANDO'; x.inicio = new Date().toISOString(); x.tentativas = (x.tentativas || 0) + 1; });
-      return { tipo: 'proposta', passo: st.passo, leadId: id, leadName: l!.name, numero: st.escolhida, salvar: e.salvar === true, alterarEtapa: e.alterarEtapa === true, obsEtapa: st.passo === 'convenio' ? 'Ajuste do convênio da proposta' : 'Dados adicionais do imóvel e nova data de assinatura', respostas: e.respostas || [], dados: e.dados || null };
+      return { tipo: 'proposta', passo: st.passo, leadId: id, leadName: l!.name, numero: st.escolhida, salvar: e.salvar === true, alterarEtapa: e.alterarEtapa === true, obsEtapa: st.passo === 'convenio' ? 'Ajuste do convênio da proposta' : 'Dados adicionais do imóvel e nova data de assinatura', respostas: e.respostas || [], dados: e.dados || null, ...(st.passo === 'sictd' ? { itens: e.itens || [] } : {}) };
     }
     if (st.passo === 'documentos') {
       const dc = st.documentos || {};
@@ -673,7 +673,18 @@ export async function pedirEtapaSiopi(accountId: string, leadId: string, por: st
     const quem = (prop && comp.find((p) => sem(p.nome) === sem(prop.nome))) || (prop && comp.find((p) => String(p.cpf).replace(/\D/g, '').slice(-2) === String(prop.cpf || '').replace(/\D/g, '').slice(-2))) || comp.find((p) => p.debito) || null;
     const cpf = String(quem?.cpf || cpfsDaProposta((l.customFields || {}) as Cf)[0] || '').replace(/\D/g, '');
     if (cpf.length !== 11) return 'Sem o CPF do proponente da proposta';
-    e.dados = { convenio: '77001-9', processo: 'Dossiê CCA - Habitacional', modalidade: 'Carta de Crédito SBPE', cpf, nome: quem?.nome || prop?.nome || '', contrato };
+    // Fabio 10/12: "antes de iniciar o CRM precisa conferir se há todos os documentos no drive" — falta algo da lista dele → não começa e diz o que falta.
+    const { conferirSictd } = await import('./sictd-documentos.service');
+    const conf = await conferirSictd(accountId, leadId, por);
+    if (typeof conf === 'string') return conf;
+    if (conf.faltando.length) return `Falta no Drive (${conf.faltando.length}): ${conf.faltando.join('; ')}`;
+    // Dados do Cliente (2º passo do dossiê): agência da proposta, dossiê comercial (conta/cartão assinados), Feirão não, valor da operação, imóvel novo/usado do SIOPI.
+    const agencia = String(st.complementar?.dados?.unidadeCobranca?.pv || String(st.escolhida || '').split('.')[1] || '').replace(/\D/g, '');
+    const valor = String(st.valores?.calculo?.valorOperacao || st.valores?.calculo?.financiamento || '');
+    const novo = /Residencial Novo|Im[óo]vel Novo/i.test(JSON.stringify(st.imovel || {})) ? 'sim' : 'não';
+    e.dados = { convenio: '77001-9', processo: 'Dossiê CCA - Habitacional', modalidade: 'Carta de Crédito SBPE', cpf, nome: quem?.nome || prop?.nome || '', contrato,
+      cliente: { agencia, propostaComercial: conf.propostaComercial, feirao: 'Não', valor, imovelNovo: novo } };
+    e.itens = conf.itens.map((i) => ({ chave: i.chave, categoria: i.categoria, nome: i.nome, quem: i.quem, arquivos: i.arquivos.length }));
     if (e.salvar) await note(leadId, `🏠 SICTD — proposta ${st.escolhida}: criar o dossiê (Dossiê CCA - Habitacional / Carta de Crédito SBPE, proponente ${String(e.dados.nome).split(' ')[0] || '?'} CPF final ${cpf.slice(-2)}, contrato ${contrato}) — ${por}.`);
   }
   if (passo === 'dadosAdicionais') {

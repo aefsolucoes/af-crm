@@ -83,6 +83,21 @@ router.post('/:leadId/etapa/:passo', requirePermission('funnel_manage'), async (
   res.json({ ok: true });
 });
 
+// SICTD (Fabio 10/12): confere a pasta do Drive pela lista do Fabio e diz o que falta; o arquivo de cada tipo pra extensão subir.
+router.post('/:leadId/sictd/conferir', requirePermission('funnel_manage'), async (req: AuthRequest, res: Response) => {
+  const quem = (await prisma.user.findUnique({ where: { id: req.user!.id }, select: { name: true } }))?.name || 'equipe';
+  const { conferirSictd } = await import('../services/sictd-documentos.service');
+  const r = await conferirSictd(req.user!.accountId, req.params.leadId, quem).catch((e) => e?.message || 'erro');
+  if (typeof r === 'string') return res.status(400).json({ error: r });
+  res.json(r);
+});
+router.get('/:leadId/sictd-arquivo/:chave', async (req: AuthRequest, res: Response) => {
+  const { arquivoSictd } = await import('../services/sictd-documentos.service');
+  const f = await arquivoSictd(req.user!.accountId, req.params.leadId, req.params.chave).catch(() => null);
+  if (!f) return res.status(404).json({ error: 'Arquivo não está na conferência do SICTD' });
+  res.json(f);
+});
+
 router.post('/:leadId/report', async (req: AuthRequest, res: Response) => {
   try { await reportPropostaSiopi(req.user!.accountId, req.params.leadId, req.body || {}); res.json({ ok: true }); } catch (e: any) { res.status(500).json({ error: e?.message || 'Erro' }); }
 });
