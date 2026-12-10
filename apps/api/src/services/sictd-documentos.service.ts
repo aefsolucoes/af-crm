@@ -259,7 +259,7 @@ export function textoSictd(c: Omit<ConferenciaSictd, 'at'>): string {
   return `${c.faltando.length ? `❌ FALTA (${c.faltando.length}):\n${c.faltando.map((f) => `• ${f}`).join('\n')}` : '✅ Tem tudo da lista do Fabio.'}${c.alertas.length ? `\n\n⚠️ Conferir:\n${c.alertas.map((a) => `• ${a}`).join('\n')}` : ''}\n\nDossiê Comercial: ${c.propostaComercial}${c.fgts ? ' · FGTS na compra (DAMP)' : ''}.\n\n📤 VAI NO SICTD (um tipo por vez):\n${blocos.join('\n\n') || '—'}`;
 }
 
-/** Confere a pasta do Drive do card pela lista do Fabio e grava em `_siopiProposta.sictdDocs` (+ nota). Erro em texto. */
+/** Confere a pasta do Drive do card pela lista do Fabio e grava em `_siopiProposta.sictdConferencia` (+ nota; `sictdDocs` é o estado do passo da extensão). Erro em texto. */
 export async function conferirSictd(accountId: string, leadId: string, por: string): Promise<ConferenciaSictd | string> {
   const l = await prisma.lead.findFirst({ where: { id: leadId, accountId }, select: { customFields: true } });
   if (!l) return 'Lead não encontrado';
@@ -300,7 +300,7 @@ export async function conferirSictd(accountId: string, leadId: string, por: stri
   }));
   const r = planoSictd(plano.itens, pessoas, { proponenteCpf: prop.cpf, casados, fgts, hoje, pesquisas, renda, ir: irCheck });
   const conf: ConferenciaSictd = { at: new Date().toISOString(), ...r, fgts };
-  await prisma.$executeRaw`UPDATE "Lead" SET "customFields" = jsonb_set(COALESCE("customFields", '{}'::jsonb), '{_siopiProposta,sictdDocs}', ${JSON.stringify(conf)}::jsonb, true) WHERE id = ${leadId}`;
+  await prisma.$executeRaw`UPDATE "Lead" SET "customFields" = jsonb_set(COALESCE("customFields", '{}'::jsonb), '{_siopiProposta,sictdConferencia}', ${JSON.stringify(conf)}::jsonb, true) WHERE id = ${leadId}`;
   await prisma.note.create({ data: { leadId, type: 'COMMENT', content: `🏠 SICTD — conferência dos documentos no Drive (${por}):\n${textoSictd(conf)}` } }).catch(() => {});
   return conf;
 }
@@ -308,7 +308,7 @@ export async function conferirSictd(accountId: string, leadId: string, por: stri
 /** Arquivo de um tipo do SICTD pra extensão subir (vários = um PDF só, na ordem da pasta). Só o que está na última conferência do card. */
 export async function arquivoSictd(accountId: string, leadId: string, chave: string): Promise<{ nome: string; mimeType: string; base64: string } | null> {
   const l = await prisma.lead.findFirst({ where: { id: leadId, accountId }, select: { customFields: true } });
-  const it = ((((l?.customFields || {}) as Cf)._siopiProposta?.sictdDocs?.itens || []) as ItemSictd[]).find((x) => x.chave === chave);
+  const it = ((((l?.customFields || {}) as Cf)._siopiProposta?.sictdConferencia?.itens || []) as ItemSictd[]).find((x) => x.chave === chave);
   if (!it?.arquivos?.length) return null;
   const google = await import('./google.service');
   const nome = norm(`${it.nome.slice(0, 50)} ${it.quem}`).slice(0, 90);
