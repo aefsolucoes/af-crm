@@ -674,6 +674,8 @@ export async function pedirEtapaSiopi(accountId: string, leadId: string, por: st
     if (d.confirmar) await note(leadId, `🏠 SIOPI — proposta ${st.escolhida}: ENCAMINHAR pra conformidade pelo link da Validação da Proposta (${por}, com o OK do Fabio).`);
   }
   if (passo === 'sictd' || passo === 'sictdDocs') {
+    // Dossiê já salvo no SICTD (vai pra Pendências): outro pedido com salvar criaria um 2º dossiê — continua na Pendência do SICTD.
+    if (passo === 'sictdDocs' && e.salvar && (st.sictdDocs?.resultado?.salvo || st.sictdDocs?.loteId)) return `O dossiê deste card já foi salvo no SICTD${st.sictdDocs?.loteId ? ` (lote ${st.sictdDocs.loteId})` : ''} — continue pela Pendência do SICTD`;
     // SICTD (Fabio 10/12: "a extensão que irá digitar, já cria a extensão para criar"): depois do SIOPI encaminhado, a Captura de Dossiê no SICTD — convênio
     // 77001-9, "Dossiê CCA - Habitacional" / "Carta de Crédito SBPE", CPF do PROPONENTE da proposta + "Contrato Habitacional e DV" (o N° do Contrato do SIOPI,
     // 13 dígitos). Sem `salvar` a extensão só preenche e confere; com `salvar` aperta Próximo (cria o dossiê) e traz a tela seguinte.
