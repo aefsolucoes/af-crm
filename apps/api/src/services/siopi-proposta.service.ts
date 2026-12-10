@@ -54,6 +54,12 @@ export function assinaturaDaProposta(limite?: string): string {
 }
 /** A menor data limite de assinatura que o SIOPI mostrou: a da Validação da Proposta ("A data limite para assinar a proposta é 17/12/2026") e o
  *  "Limite do Agendamento da Assinatura" da Situação (03/01/2027 na Fernanda — a da validação é a que barra). Pura. */
+/** Itens impeditivos da Validação da Proposta (legenda do SIOPI: ico-erro-x = "Item de verificação não validado e é impeditivo"), sem a legenda, o aviso geral e o
+ *  "parecer de conformidade" (é o próprio link de encaminhar). */
+export function impeditivosDaValidacao(r: any): string[] {
+  return ((r?.icones || []) as any[]).filter((i) => /ico-erro-x/i.test(String(i?.img || '')) && !/^Item de verifica|H[áa] valida[çc][õo]es impeditivas|parecer de conformidade/i.test(String(i?.texto || ''))).map((i) => String(i.texto).slice(0, 200));
+}
+
 export function limiteDaAssinatura(st: Cf): string | undefined {
   const ds: string[] = [];
   const m = JSON.stringify(st.validacaoProposta?.resultado || '').match(/data limite para assinar a proposta [ée]\s*(\d{2}\/\d{2}\/\d{4})/i);
@@ -132,7 +138,7 @@ export async function proximaPropostaSiopi(accountId: string): Promise<any | nul
     if (st.passo === 'complementar') {
       if (!st.escolhida || !st.complementar) { await salvarP(id, (x) => { x.status = 'ERRO'; x.erro = 'sem a proposta escolhida ou os dados do Complementar Dados'; x.fim = new Date().toISOString(); }); continue; }
       await salvarP(id, (x) => { x.status = 'RODANDO'; x.inicio = new Date().toISOString(); x.tentativas = (x.tentativas || 0) + 1; });
-      return { tipo: 'proposta', passo: 'complementar', leadId: id, leadName: l!.name, numero: st.escolhida, dados: st.complementar.dados, salvar: st.complementar.salvar === true };
+      return { tipo: 'proposta', passo: 'complementar', leadId: id, leadName: l!.name, numero: st.escolhida, dados: st.complementar.dados, salvar: st.complementar.salvar === true, alterarEtapa: st.complementar.salvar === true && st.complementar.alterarEtapa === true, obsEtapa: 'Ajuste do Complementar Dados da proposta' };
     }
     if (st.passo === 'valores') {
       if (!st.escolhida || !st.valores?.dados) { await salvarP(id, (x) => { x.status = 'ERRO'; x.erro = 'sem a proposta escolhida ou os valores'; x.fim = new Date().toISOString(); }); continue; }
@@ -149,7 +155,7 @@ export async function proximaPropostaSiopi(accountId: string): Promise<any | nul
       if (!st.escolhida) { await salvarP(id, (x) => { x.status = 'ERRO'; x.erro = 'sem a proposta escolhida'; x.fim = new Date().toISOString(); }); continue; }
       const e = st[st.passo] || {};
       await salvarP(id, (x) => { x.status = 'RODANDO'; x.inicio = new Date().toISOString(); x.tentativas = (x.tentativas || 0) + 1; });
-      return { tipo: 'proposta', passo: st.passo, leadId: id, leadName: l!.name, numero: st.escolhida, salvar: e.salvar === true, alterarEtapa: e.alterarEtapa === true, obsEtapa: 'Dados adicionais do imóvel e nova data de assinatura', respostas: e.respostas || [], dados: e.dados || null };
+      return { tipo: 'proposta', passo: st.passo, leadId: id, leadName: l!.name, numero: st.escolhida, salvar: e.salvar === true, alterarEtapa: e.alterarEtapa === true, obsEtapa: st.passo === 'convenio' ? 'Ajuste do convênio da proposta' : 'Dados adicionais do imóvel e nova data de assinatura', respostas: e.respostas || [], dados: e.dados || null };
     }
     if (st.passo === 'documentos') {
       const dc = st.documentos || {};
@@ -257,7 +263,7 @@ export async function aoAprovarCaixa(accountId: string, leadId: string, propagad
 
 /** Etapa "Complementar Dados" da proposta escolhida (Fabio 18/11: seguradora "Caixa residencial", assinatura "15 dias após"; valores do card). `salvar` false = só
  *  preenche e devolve a tela. Valores em texto no formato do SIOPI ("292.998,84", "03/12/2026"). Erro em texto. */
-export async function pedirComplementarSiopi(accountId: string, leadId: string, por: string, d: { primeiraAquisicao?: 'S' | 'N'; agendamento?: string; financiamento?: number; compraVenda?: number; salvar?: boolean; natoDigital?: 'S' | 'N'; situacoes?: string[]; agencia?: string; ufAgencia?: string }): Promise<string | null> {
+export async function pedirComplementarSiopi(accountId: string, leadId: string, por: string, d: { primeiraAquisicao?: 'S' | 'N'; agendamento?: string; financiamento?: number; compraVenda?: number; salvar?: boolean; natoDigital?: 'S' | 'N'; situacoes?: string[]; agencia?: string; ufAgencia?: string; alterarEtapa?: boolean }): Promise<string | null> {
   const l = await prisma.lead.findFirst({ where: { id: leadId, accountId }, select: { customFields: true } });
   if (!l) return 'Lead não encontrado';
   const cf = (l.customFields || {}) as Cf;
@@ -289,7 +295,7 @@ export async function pedirComplementarSiopi(accountId: string, leadId: string, 
     ...(d.primeiraAquisicao ? { primeiraAquisicao: d.primeiraAquisicao } : {}) } as Record<string, any>;
   // "Proposta Nato Digital?" é obrigatório (SIOPI 18/11: "É obrigatório informar o campo 'Proposta Nato Digital?'"): com a situação 791 NATO DIGITAL = Sim.
   dados.natoDigital = d.natoDigital || (dados.situacoes.includes('791') ? 'S' : 'N');
-  await salvarP(leadId, (x) => { x.status = 'FILA'; x.passo = 'complementar'; x.pedidoEm = new Date().toISOString(); x.por = por; x.tentativas = 0; x.complementar = { dados, salvar: d.salvar === true, pedidoEm: new Date().toISOString(), por }; delete x.inicio; });
+  await salvarP(leadId, (x) => { x.status = 'FILA'; x.passo = 'complementar'; x.pedidoEm = new Date().toISOString(); x.por = por; x.tentativas = 0; x.complementar = { dados, salvar: d.salvar === true, alterarEtapa: d.salvar === true && d.alterarEtapa !== false, pedidoEm: new Date().toISOString(), por }; delete x.inicio; });
   await note(leadId, `🏠 SIOPI — proposta ${st.escolhida}: Complementar Dados na fila (${por}, ${d.salvar ? 'preencher e SALVAR' : 'só preencher'}): financiamento R$ ${dados.financiamento}, compra e venda R$ ${dados.compraVenda}, assinatura ${dados.agendamento}, 1º encargo ${dados.vencimento}, unidade de cobrança ${agencia}, imóvel ${munIm}/${ufIm}, situações ${dados.situacoes.join(', ')}, seguradora CAIXA RESIDENCIAL HABITACIONAL (apólice SBPE limite de cobertura, coletiva), PRICE, garantia ${dados.garantia === '432' ? '432 Imóveis residenciais urbanos NR' : '426 Alienação Fiduciária'}${d.primeiraAquisicao ? `, 1ª aquisição no SFH: ${d.primeiraAquisicao === 'S' ? 'Sim' : 'Não'}` : ''}.`);
   return null;
 }
@@ -397,14 +403,50 @@ async function reportEtapa0812(accountId: string, leadId: string, leadName: stri
     }
     const e = c[b.passo] || {};
     c[b.passo] = { ...e, resultado: b.resultado || null, ok, erro: b.erro || null, at: agora };
+    if (b.passo === 'convenio' && ok && b.resultado?.excluido && c.fluxoSicli?.fase === 'excluir') c.fluxoSicli = { ...c.fluxoSicli, fase: 'validar', at: agora };
     // Dados Adicionais gravados com nova data: Complementar Dados (assinatura e 1º encargo) → Valores → volta pra "Negociada".
     if (b.passo === 'dadosAdicionais' && ok && b.resultado?.salvo && e.novaData && c.complementar?.dados) {
       c.status = 'FILA'; c.passo = 'complementar'; c.pedidoEm = agora; c.tentativas = 0; delete c.inicio;
-      c.complementar = { ...c.complementar, salvar: true, depoisValores: true, dados: { ...c.complementar.dados, agendamento: e.novaData, vencimento: mais30(e.novaData) } };
+      c.complementar = { ...c.complementar, salvar: true, alterarEtapa: true, depoisValores: true, dados: { ...c.complementar.dados, agendamento: e.novaData, vencimento: mais30(e.novaData) } };
+    }
+    // Convênio gravado (Fabio 10/12): excluir/incluir o convênio tira a Situação Especial 132 (débito em conta) do Complementar e a validação acusa
+    // "Informe a Situação Especial 132 na Complementação de Dados. Existe participante com conta para débito cadastrada" → regrava o Complementar com a 132 → Valores → checklist.
+    else if (b.passo === 'convenio' && ok && b.resultado?.salvo && !b.resultado?.excluido && c.complementar?.dados) {
+      const sit = Array.from(new Set([...((c.complementar.dados.situacoes || []) as string[]).map(String), '132']));
+      c.status = 'FILA'; c.passo = 'complementar'; c.pedidoEm = agora; c.tentativas = 0; delete c.inicio;
+      c.complementar = { ...c.complementar, salvar: true, alterarEtapa: true, depoisValores: true, dados: { ...c.complementar.dados, situacoes: sit } };
     }
     // Fabio 09/12: mexeu em campo da proposta → recalcula os Valores (e, salvos, o checklist é validado). A nova data já passa pelo Complementar → Valores.
     else if (ok && b.resultado?.salvo && ['convenio', 'dadosParticipantes', 'dadosAdicionais'].includes(b.passo) && c.valores?.dados) {
       c.status = 'FILA'; c.passo = 'valores'; c.pedidoEm = agora; c.tentativas = 0; c.valores = { ...c.valores, salvar: true }; delete c.inicio;
+    }
+    // Fabio 10/12: "SEMPRE QUE APRESENTAR O ERRO DE CPF NAO LOCALIZADO APOS INSERIR O CONVENIO, DEVERÁ EXCLUIR O CONVENIO, SANAR TODAS AS PENDENCIAS QUE FOR IMPEDITIVO
+    // PARA ENCAMINHAR A PROPOSTA E DEPOIS INSERE O CONVENIO DE NOVO". Fases (fluxoSicli): excluir → validar (Valores → checklist → revalida sem o convênio) → sem
+    // impeditivo: reincluir (convênio → Complementar com a 132 → Valores → checklist) → pronto (revalida; o SICLI de volta não impede) → fim. Com impeditivo: pendencias.
+    else if (b.passo === 'validacaoProposta' && ok && b.resultado?.salvo) {
+      const fs = (c.fluxoSicli || {}) as Cf;
+      const ep = String(b.resultado?.erroDaPagina || '');
+      const sicli = /SICLI/i.test(ep) && /CPF\s*N[AÃ]O\s*LOCALIZADO/i.test(ep);
+      const rc = (c.convenio?.resultado || {}) as Cf;
+      const comConvenio = (!!rc.salvo && !rc.excluido) || !!rc.jaGravado;
+      if (sicli && comConvenio && !['reincluir', 'pronto'].includes(String(fs.fase))) {
+        const { excluir: _x, trocar: _t, ler: _l, ...antes } = (c.convenio?.dados || {}) as Cf;
+        c.fluxoSicli = { fase: 'excluir', inicio: agora, at: agora, convenio: antes };
+        c.status = 'FILA'; c.passo = 'convenio'; c.pedidoEm = agora; c.tentativas = 0; delete c.inicio;
+        c.convenio = { ...c.convenio, salvar: true, alterarEtapa: true, pedidoEm: agora, por: 'CRM (SICLI: CPF não localizado)', dados: { tipo: '90', titularNome: antes.titularNome || '', excluir: true } };
+      } else if (fs.fase === 'validar') {
+        const imp = ep ? [ep.slice(0, 200)] : impeditivosDaValidacao(b.resultado);
+        if (!imp.length && fs.convenio) {
+          c.fluxoSicli = { ...fs, fase: 'reincluir', at: agora };
+          c.status = 'FILA'; c.passo = 'convenio'; c.pedidoEm = agora; c.tentativas = 0; delete c.inicio;
+          c.convenio = { ...c.convenio, salvar: true, alterarEtapa: true, pedidoEm: agora, por: 'CRM (convênio de volta, sem impeditivos)', dados: { ...fs.convenio } };
+        } else c.fluxoSicli = { ...fs, fase: 'pendencias', pendencias: imp, at: agora };
+      } else if (fs.fase === 'pronto') c.fluxoSicli = { ...fs, fase: 'fim', sicliNoFim: sicli, impeditivos: ep && !sicli ? [ep.slice(0, 200)] : impeditivosDaValidacao(b.resultado), at: agora };
+    }
+    else if (b.passo === 'checklist' && ok && ['validar', 'reincluir'].includes(String(c.fluxoSicli?.fase))) {
+      if (c.fluxoSicli.fase === 'reincluir') c.fluxoSicli = { ...c.fluxoSicli, fase: 'pronto', at: agora };
+      c.status = 'FILA'; c.passo = 'validacaoProposta'; c.pedidoEm = agora; c.tentativas = 0; delete c.inicio;
+      c.validacaoProposta = { ...(c.validacaoProposta || {}), salvar: true, pedidoEm: agora, por: 'CRM (fluxo do convênio × SICLI)' };
     }
   });
   const r = b.resultado || {}; const av = ((b.avisos || []) as string[]).length ? `\nAvisos do SIOPI: ${(b.avisos as string[]).join(' | ')}` : '';
@@ -456,11 +498,21 @@ async function reportEtapa0812(accountId: string, leadId: string, leadName: stri
   }
   else if (b.passo === 'convenio') {
     const f = (r.feito || {}) as { campos?: Record<string, string>; pendentes?: string[] };
-    curto = `Convênio ${r.salvo ? 'GRAVADO' : r.jaGravado ? (r.autorizacao ? 'já gravado — Autorização Gerencial lida' : 'já gravado (lido)') : 'preenchido, sem gravar'}${(f.pendentes || []).length ? ` — falta: ${f.pendentes!.join('; ')}` : ''}`;
+    curto = `Convênio ${r.excluido ? 'EXCLUÍDO' : r.semConvenio ? 'não estava na proposta' : r.salvo ? 'GRAVADO' : r.jaGravado ? (r.autorizacao ? 'já gravado — Autorização Gerencial lida' : 'já gravado (lido)') : 'preenchido, sem gravar'}${(f.pendentes || []).length ? ` — falta: ${f.pendentes!.join('; ')}` : ''}`;
     txt = `${curto}: ${Object.entries(f.campos || {}).map(([k, v]) => `${k} ${v}`).join('; ')}.${av}${tela?.texto ? `\n\n${tela.texto.slice(0, 2500)}` : ''}`;
   }
   else if (b.passo === 'checklist') { curto = r.salvo ? 'checklist validado — veja o resultado no card' : r.nunca ? 'checklist ainda não validado' : 'checklist lido'; txt = `Checklist de documentos ${r.salvo ? 'VALIDADO' : r.nunca ? 'ainda sem nenhuma validação' : 'lido (já tem validação)'}.${av}${tela?.texto && !r.nunca ? `\n\n${tela.texto.slice(0, 3000)}` : ''}`; }
   else { curto = r.existe ? 'avaliação da operação (PF3) na proposta' : 'ainda sem a avaliação da operação (PF3)'; txt = r.existe ? `Avaliação da Operação (PF3) ${r.recuperada ? 'RECUPERADA do SIRIC' : 'já está na proposta'}.${tela?.texto ? `\n\n${tela.texto.slice(0, 2500)}` : ''}` : 'a proposta ainda não tem a Avaliação da Operação (PF3). Ela é feita no SIRIC; depois o CRM recupera.'; }
+  const fsx = (x.fluxoSicli || {}) as Cf;
+  if (['convenio', 'checklist', 'validacaoProposta'].includes(b.passo) && fsx.at === agora) {
+    const fx = fsx.fase === 'excluir' ? 'SICLI "CPF não localizado" depois do convênio → excluindo o convênio pra sanear as pendências (regra do Fabio 10/12)'
+      : fsx.fase === 'validar' ? 'convênio excluído → Valores, checklist e revalidação sem ele'
+      : fsx.fase === 'pendencias' ? `sem o convênio, faltam (impeditivo): ${((fsx.pendencias || []) as string[]).join(' | ')} — sanear e depois incluir o convênio de novo`
+      : fsx.fase === 'reincluir' ? 'sem impeditivos → incluindo o convênio de novo (depois Complementar com a 132, Valores e checklist)'
+      : fsx.fase === 'pronto' ? 'convênio de volta → revalidando'
+      : fsx.fase === 'fim' ? (((fsx.impeditivos || []) as string[]).length ? `convênio de volta; ainda impeditivo: ${(fsx.impeditivos as string[]).join(' | ')}` : `convênio de volta${fsx.sicliNoFim ? '; o SICLI voltou a acusar (não impede)' : ''} — pronta pra encaminhar à conformidade`) : '';
+    if (fx) { curto = `${curto} → ${fx}`; txt = `${txt}\n\n🔁 ${fx}`; }
+  }
   await note(leadId, `🏠 SIOPI — proposta ${x.escolhida || ''} (${b.passo}): ${txt}`);
   try { (require('./push.service') as typeof import('./push.service')).sendPushToAccount(accountId, { title: `🏠 ${leadName}: proposta no SIOPI`, body: curto.slice(0, 160), leadId }).catch(() => {}); } catch { /* só aviso */ }
 }
@@ -572,7 +624,7 @@ export async function dadosDosParticipantes(accountId: string, cf: Cf, st: Cf, f
 }
 
 /** Pede uma etapa de um passo só. Dados adicionais: as duas respostas são da EQUIPE; `novaData` refaz a data da assinatura e os Valores depois. Erro em texto. */
-export async function pedirEtapaSiopi(accountId: string, leadId: string, por: string, passo: string, d: { salvar?: boolean; alterarEtapa?: boolean; pendenciaJudicial?: string; imovelFinanciado?: string; novaData?: boolean; fgts3?: Record<string, string>; convenio?: { codigo?: string; empresa?: string; ler?: string; trocar?: boolean }; via?: string; abrir?: boolean; confirmar?: boolean; destino?: string; motivo?: string; atestos?: boolean; observacao?: string } = {}): Promise<string | null> {
+export async function pedirEtapaSiopi(accountId: string, leadId: string, por: string, passo: string, d: { salvar?: boolean; alterarEtapa?: boolean; pendenciaJudicial?: string; imovelFinanciado?: string; novaData?: boolean; fgts3?: Record<string, string>; convenio?: { codigo?: string; empresa?: string; ler?: string; trocar?: boolean; excluir?: boolean }; via?: string; abrir?: boolean; confirmar?: boolean; destino?: string; motivo?: string; atestos?: boolean; observacao?: string } = {}): Promise<string | null> {
   if (!ETAPAS_SIMPLES.includes(passo)) return 'Etapa desconhecida';
   const l = await prisma.lead.findFirst({ where: { id: leadId, accountId }, select: { customFields: true } });
   if (!l) return 'Lead não encontrado';
@@ -599,7 +651,10 @@ export async function pedirEtapaSiopi(accountId: string, leadId: string, por: st
     // Convênio de redução de taxa no SBPE (Fabio 09/12): tipo 90 Débito em conta, pacote básico do titular da conta CAIXA (quem tem o débito), sem condição especial.
     const dono = ((st.dadosParticipantes?.dados?.pessoas || []) as any[]).find((p) => p.debito);
     const cv = d.convenio || {};
-    e.dados = { tipo: '90', titularNome: dono?.nome || '', ...(cv.codigo ? { codigo: String(cv.codigo).replace(/\D/g, '').slice(0, 12) } : {}), ...(cv.empresa ? { empresa: String(cv.empresa).replace(/[^\d-]/g, '').slice(0, 20) } : {}), ...(cv.ler === 'autorizacao' ? { ler: 'autorizacao' } : {}), ...(cv.trocar === true ? { trocar: true } : {}) };
+    e.dados = { tipo: '90', titularNome: dono?.nome || '', ...(cv.codigo ? { codigo: String(cv.codigo).replace(/\D/g, '').slice(0, 12) } : {}), ...(cv.empresa ? { empresa: String(cv.empresa).replace(/[^\d-]/g, '').slice(0, 20) } : {}), ...(cv.ler === 'autorizacao' ? { ler: 'autorizacao' } : {}), ...(cv.trocar === true ? { trocar: true } : {}), ...(cv.excluir === true ? { excluir: true } : {}) };
+    if (cv.excluir && !e.salvar) return 'Excluir o convênio só com salvar';
+    // Mexer no convênio gravado pede a proposta "Em Negociação" (10/12): com salvar, a extensão volta a etapa antes; os Valores de depois a levam de volta pra "Negociada".
+    e.alterarEtapa = e.salvar === true;
   }
   if (passo === 'dadosParticipantes') {
     // A escolha do FGTS +3 anos fica no card: vale pras próximas rodadas.
