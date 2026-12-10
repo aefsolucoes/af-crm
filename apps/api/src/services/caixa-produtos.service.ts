@@ -161,9 +161,39 @@ export async function salvarFormularioProduto(accountId: string, leadId: string,
   const nome = `${qual === 'conta' ? 'PROPOSTA ABERTURA DE CONTA CAIXA' : 'PROPOSTA CARTAO DE CREDITO CAIXA'} - ${quem}.pdf`;
   const google = await import('./google.service');
   const pasta = await google.createFolder(accountId, 'FORMULARIOS', google.extractFolderId(link));
-  await google.arquivarFormulariosAntigos(accountId, pasta.id, nome).catch(() => 0); // o anterior vai pra FORMULARIOS ANTIGOS (Fabio 23/11), nunca pra lixeira
+  // Formulário ATUALIZADO (outra proposta) → o anterior vai pra FORMULARIOS ANTIGOS (Fabio 23/11), nunca pra lixeira. REIMPRESSÃO da MESMA proposta não é atualização
+  // (Fabio 10/12, Windson: "por que tem uma pasta formularios antigos na pasta dele?" — só tinha cópias repetidas do mesmo dia): a cópia repetida vai pra DESNECESSARIO.
+  const propNova = proposta ? String(proposta).replace(/\D/g, '').slice(0, 20) : '';
+  const anterior = ((st.arquivos || {}) as Cf)[qual] as Cf | undefined;
+  if (propNova && anterior?.proposta && String(anterior.proposta) === propNova) {
+    const repetidos = (await google.listFolderContents(accountId, pasta.id).catch(() => [] as any[])).filter((f: any) => !f.isFolder && f.name === nome);
+    if (repetidos.length) {
+      const desn = await google.createFolder(accountId, 'DESNECESSARIO', google.extractFolderId(link));
+      for (const r of repetidos) await google.putFileInFolder(accountId, r.id, desn.id, `${nome.replace(/\.pdf$/i, '')} - REPETIDO.pdf`).catch(() => false);
+    }
+  } else await google.arquivarFormulariosAntigos(accountId, pasta.id, nome).catch(() => 0);
   const up = await google.uploadFile(accountId, { name: nome, mimeType: 'application/pdf', parentId: pasta.id, data });
-  await salvarProd(leadId, (x) => { x.arquivos = { ...(x.arquivos || {}), [qual]: { id: up.id, nome, proposta: proposta ? String(proposta).replace(/\D/g, '').slice(0, 20) : undefined, em: new Date().toISOString() } }; });
-  await note(leadId, `📄 Formulário da ${qual === 'conta' ? 'abertura de conta' : 'proposta do cartão de crédito'} CAIXA de ${quem}${proposta ? ` (proposta ${String(proposta).replace(/\D/g, '')})` : ''} salvo na pasta FORMULARIOS do Drive (${nome}).`);
+  await salvarProd(leadId, (x) => { x.arquivos = { ...(x.arquivos || {}), [qual]: { id: up.id, nome, proposta: propNova || undefined, em: new Date().toISOString() } }; });
+  await note(leadId, `📄 Formulário da ${qual === 'conta' ? 'abertura de conta' : 'proposta do cartão de crédito'} CAIXA de ${quem}${propNova ? ` (proposta ${propNova})` : ''} salvo na pasta FORMULARIOS do Drive (${nome}).`);
+  // Nº da conta pelo próprio formulário (Fabio 10/12, Windson: "cadê … o MO?"): o "Imprimir Formulário" depois do Encaminhar recarrega a página e a extensão perdia o
+  // nº da tela → sem `numeroConta` o MO30844 não saía. O formulário traz "Número da Conta: 3444.3701.…-8": grava e gera o MO30844 (só o MO — os formulários vão ao
+  // cliente pelo caminho de sempre ou pela equipe).
+  if (qual === 'conta' && !st.numeroConta) {
+    const { paginasDoPdf } = await import('./caixa-assinaturas.service');
+    const nr = contaDoFormulario((await paginasDoPdf(data).catch(() => [] as string[])).join('\n'));
+    if (nr) {
+      const st2 = await salvarProd(leadId, (x) => { if (!x.numeroConta) { x.numeroConta = nr; x.contaGeradaEm = x.contaGeradaEm || new Date().toISOString(); } });
+      await note(leadId, `💳 Nº da conta CAIXA de ${quem} lido do formulário da abertura de conta: ${nr}`);
+      if (/^ENCAMINHADO/.test(String(st2.contaStatus || '')) && !cf._caixaMo30844) {
+        const mo = require('./mo30844.service') as typeof import('./mo30844.service');
+        mo.gerarMo30844(accountId, leadId, { por: 'CRM (nº da conta lido do formulário)' }).then((e) => (e ? note(leadId, `⚠️ MO30844 não gerado: ${e}`) : undefined)).catch(() => {});
+      }
+    }
+  }
   return null;
+}
+
+/** "Número da Conta: 3444.3701.000560160616-8" do formulário de abertura de conta do Caixa Aqui (33.205). Pura. */
+export function contaDoFormulario(texto: string): string {
+  return (String(texto || '').match(/N[úu]mero da Conta:\s*(\d{4}\.\d{3,4}\.[\d.]+-\d)/i) || [])[1] || '';
 }
