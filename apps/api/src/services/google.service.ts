@@ -585,6 +585,11 @@ export async function listKnowledgeFiles(accountId: string, folderId: string): P
 }
 
 /** Baixa o conteúdo de um arquivo do Drive como Buffer (Google Docs são exportados como texto). */
+/** Troca o conteúdo de um arquivo do Drive (mesmo id, mesmo nome e lugar). */
+export async function updateFileContent(accountId: string, fileId: string, mimeType: string, data: Buffer): Promise<void> {
+  const drive = await getDrive(accountId);
+  await drive.files.update({ fileId, media: { mimeType, body: Readable.from(data) }, supportsAllDrives: true });
+}
 export async function downloadDriveFile(accountId: string, fileId: string, mimeType: string): Promise<Buffer> {
   const drive = await getDrive(accountId);
   if (mimeType === 'application/vnd.google-apps.document') {

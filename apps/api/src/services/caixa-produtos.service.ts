@@ -176,7 +176,8 @@ export async function salvarFormularioProduto(accountId: string, leadId: string,
       for (const r of repetidos) await google.putFileInFolder(accountId, r.id, desn.id, `${nome.replace(/\.pdf$/i, '')} - REPETIDO.pdf`).catch(() => false);
     }
   } else await google.arquivarFormulariosAntigos(accountId, pasta.id, nome).catch(() => 0);
-  const up = await google.uploadFile(accountId, { name: nome, mimeType: 'application/pdf', parentId: pasta.id, data });
+  const { comLocalData } = require('./local-data-caixa') as typeof import('./local-data-caixa');
+  const up = await google.uploadFile(accountId, { name: nome, mimeType: 'application/pdf', parentId: pasta.id, data: await comLocalData(leadId, cf, data) });
   await salvarProd(leadId, (x) => { x.arquivos = { ...(x.arquivos || {}), [qual]: { id: up.id, nome, proposta: propNova || undefined, em: new Date().toISOString() } }; });
   await note(leadId, `📄 Formulário da ${qual === 'conta' ? 'abertura de conta' : 'proposta do cartão de crédito'} CAIXA de ${quem}${propNova ? ` (proposta ${propNova})` : ''} salvo na pasta FORMULARIOS do Drive (${nome}).`);
   // Nº da conta pelo próprio formulário (Fabio 10/12, Windson: "cadê … o MO?"): o "Imprimir Formulário" depois do Encaminhar recarrega a página e a extensão perdia o

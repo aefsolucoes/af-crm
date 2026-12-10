@@ -339,6 +339,14 @@ router.post('/:leadId/assinaturas', requirePermission('funnel_manage'), async (r
 });
 // MO30844 (Autorização da Forma de Pagamento) preenchido pelo CRM → pasta FORMULARIOS pro cliente assinar (Fabio 23/11). `conta`: nº do Caixa Aqui quando o
 // card ainda não guardou (fica gravado no card).
+// Local e Data nos formulários que já estão na pasta FORMULARIOS (Fabio 10/12: "falta local e data… precisa colocar") — completa no mesmo arquivo.
+router.post('/:leadId/local-data', requirePermission('funnel_manage'), async (req: AuthRequest, res: Response) => {
+  const { completarLocalDataDaPasta } = await import('../services/local-data-caixa');
+  const r = await completarLocalDataDaPasta(req.user!.accountId, req.params.leadId).catch((e) => e?.message || 'erro');
+  if (typeof r === 'string') return res.status(400).json({ error: r });
+  if (r.feitos.length) await prisma.note.create({ data: { leadId: req.params.leadId, type: 'COMMENT', content: `📄 Local e Data preenchidos nos formulários da pasta FORMULARIOS: ${r.feitos.join(', ')}${r.sem.length ? ` (não achei a linha em: ${r.sem.join(', ')})` : ''}.` } }).catch(() => {});
+  res.json(r);
+});
 router.post('/:leadId/mo30844', requirePermission('funnel_manage'), async (req: AuthRequest, res: Response) => {
   const conta = /^\d{4}\.\d{3,4}\.[\d.]+-\d$/.test(String(req.body?.conta || '').trim()) ? String(req.body.conta).trim() : undefined;
   if (conta) {

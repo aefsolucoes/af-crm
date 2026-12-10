@@ -30,8 +30,10 @@ async function itensPorPagina(buf: Buffer): Promise<Item[][]> {
 
 /** Escreve cidade/UF e a data nas linhas de "Local e Data" do cliente. Devolve o PDF e quantas linhas preencheu. */
 export async function preencherLocalData(buf: Buffer, local: string, quando = new Date()): Promise<{ pdf: Buffer; linhas: number }> {
-  const pags = await itensPorPagina(buf);
   const doc = await PDFDocument.load(buf, { updateMetadata: false });
+  // Já preenchido pelo CRM (ao salvar na pasta — Fabio 10/12 "sempre fazer isso"): não escreve por cima de novo.
+  if (doc.getSubject() === MARCA) return { pdf: buf, linhas: 1 };
+  const pags = await itensPorPagina(buf);
   const font = await doc.embedFont(StandardFonts.Helvetica);
   const tam = 9.5;
   const cor = rgb(0, 0, 0);
@@ -75,5 +77,46 @@ export async function preencherLocalData(buf: Buffer, local: string, quando = ne
       linhas++;
     }
   });
+  if (linhas) doc.setSubject(MARCA);
   return { pdf: Buffer.from(await doc.save()), linhas };
+}
+const MARCA = 'AF-CRM: local e data preenchidos';
+
+/** Local e Data SEMPRE no formulário que o CRM salva na pasta FORMULARIOS (Fabio 10/12, Windson: "falta local e data… sempre fazer isso… tanto na FC quanto no
+ *  cartão e conta e MO… precisa colocar") — antes só entrava na hora em que o CRM mandava ao cliente; quem manda à mão recebia sem. Sem cidade no card → como veio. */
+export async function comLocalData(leadId: string, cf: Record<string, any>, buf: Buffer): Promise<Buffer> {
+  try {
+    const { localDaAssinatura, textoDoLocal } = require('./endereco-imovel.service') as typeof import('./endereco-imovel.service');
+    const local = textoDoLocal(await localDaAssinatura(leadId, cf, [])).toUpperCase();
+    if (!local) return buf;
+    const r = await preencherLocalData(buf, local);
+    return r.linhas ? r.pdf : buf;
+  } catch { return buf; }
+}
+
+/** Completa, no lugar (mesmo arquivo do Drive), o Local e Data da ficha, da conta e do cartão que já estão na pasta FORMULARIOS (o MO30844 já sai preenchido). */
+export async function completarLocalDataDaPasta(accountId: string, leadId: string): Promise<{ feitos: string[]; sem: string[] } | string> {
+  const { prisma } = require('../lib/prisma') as typeof import('../lib/prisma');
+  const l = await prisma.lead.findFirst({ where: { id: leadId, accountId }, select: { customFields: true } });
+  if (!l) return 'Lead não encontrado';
+  const cf = (l.customFields || {}) as Record<string, any>;
+  const link = String(cf.link_pasta_drive || '').trim();
+  if (!link) return 'O card não tem a pasta do Drive';
+  const { localDaAssinatura, textoDoLocal } = require('./endereco-imovel.service') as typeof import('./endereco-imovel.service');
+  const local = textoDoLocal(await localDaAssinatura(leadId, cf, [])).toUpperCase();
+  if (!local) return 'não achei a cidade/UF do card pro "Local e Data" — preencha a cidade do imóvel (ou o CEP) no card';
+  const google = await import('./google.service');
+  const pasta = await google.createFolder(accountId, 'FORMULARIOS', google.extractFolderId(link));
+  const arquivos = (await google.listFolderContents(accountId, pasta.id)).filter((f) => !f.isFolder && /pdf/i.test(f.mimeType) && /^(FICHA CADASTRAL CAIXA|PROPOSTA ABERTURA DE CONTA CAIXA|PROPOSTA CARTAO DE CREDITO CAIXA) - /i.test(f.name) && !/VENDEDOR/i.test(f.name));
+  const feitos: string[] = [], sem: string[] = [];
+  for (const f of arquivos) {
+    const buf = await google.downloadDriveFile(accountId, f.id, 'application/pdf');
+    const doc = await PDFDocument.load(buf, { updateMetadata: false }).catch(() => null);
+    if (doc && doc.getSubject() === MARCA) continue;
+    const r = await preencherLocalData(buf, local).catch(() => null);
+    if (!r || !r.linhas) { sem.push(f.name); continue; }
+    await google.updateFileContent(accountId, f.id, 'application/pdf', r.pdf);
+    feitos.push(f.name);
+  }
+  return { feitos, sem };
 }

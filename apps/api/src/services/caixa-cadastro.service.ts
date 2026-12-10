@@ -673,7 +673,8 @@ export async function salvarFormularioCaixa(accountId: string, leadId: string, o
   const google = await import('./google.service');
   const pasta = await google.createFolder(accountId, 'FORMULARIOS', google.extractFolderId(link));
   await google.arquivarFormulariosAntigos(accountId, pasta.id, nome).catch(() => 0); // o anterior vai pra FORMULARIOS ANTIGOS (Fabio 23/11), nunca pra lixeira
-  const up = await google.uploadFile(accountId, { name: nome, mimeType: 'application/pdf', parentId: pasta.id, data });
+  const { comLocalData } = require('./local-data-caixa') as typeof import('./local-data-caixa');
+  const up = await google.uploadFile(accountId, { name: nome, mimeType: 'application/pdf', parentId: pasta.id, data: await comLocalData(leadId, cf, data) });
   if (ehVend) await vend.marcarFormularioVendedor(leadId, ordem, up.id);
   else await salvar(leadId, (x) => { x.cadastros = { ...(x.cadastros || {}), [ordem]: { ...(x.cadastros?.[ordem] || {}), formulario: up.id } }; });
   await prisma.note.create({ data: { leadId, type: 'COMMENT', content: `📄 Formulário do cadastro na CAIXA de ${ehVend ? 'VENDEDOR ' : ''}${quem} salvo na pasta FORMULARIOS do Drive (${nome}). A assinatura do cliente fica pra contratação.` } }).catch(() => {});
