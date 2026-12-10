@@ -250,6 +250,31 @@ export function mesmaPessoa(a: string | undefined, b: string | undefined): boole
   return x.slice(1).some((w) => w.length > 2 && y.slice(1).includes(w));
 }
 
+/** Titulares de um documento: "A; B" e também "A E B" (certidão de casamento lida como "JOSE MACHADO DE ANDRADE E SELMA VALERIANO…" — Fabio 10/12, Windson: a
+ *  certidão da vendedora foi pra COMPRADOR). O nome inteiro continua na lista (sobrenome com "e", como "Silva e Souza"). Pura. */
+export function titularesDe(holder: string | undefined): string[] {
+  const out: string[] = [];
+  for (const h of String(holder || '').split(/\s*;\s*/).map((x) => x.trim()).filter(Boolean)) {
+    out.push(h);
+    const partes = h.split(/\s+E\s+/i).map((x) => x.trim());
+    if (partes.length > 1 && partes.every((x) => x.split(/\s+/).length >= 2)) out.push(...partes);
+  }
+  return out;
+}
+
+/** Verso do documento de identidade sem nome impresso (RG do DF: o verso tem CPF e registro, sem nome — Fabio 10/12, Selma): a foto vem junto com a frente, então
+ *  herda o titular da foto VIZINHA do mesmo tipo (anterior ou seguinte, na ordem em que chegaram). Dois vizinhos de pessoas diferentes = fica sem. Muda o mapa em memória. Pura. */
+export function versoHerdaTitular(ordem: string[], docInfo: Record<string, DocInfo | null>): void {
+  const ID = /^(RG|CNH|CIN|IDENTIDADE|CARTEIRA DE IDENTIDADE|DOCUMENTO DE IDENTIDADE)\b/;
+  for (let i = 0; i < ordem.length; i++) {
+    const d = docInfo[ordem[i]];
+    if (!d || d.holder || !ID.test(d.type)) continue;
+    const viz = [docInfo[ordem[i - 1]], docInfo[ordem[i + 1]]].filter((v): v is DocInfo => !!v && !!v.holder && ID.test(v.type) && v.type.split(' ')[0] === d.type.split(' ')[0]);
+    const nomes = viz.map((v) => v.holder!).filter((h, k, a) => a.findIndex((x) => mesmaPessoa(x, h)) === k);
+    if (nomes.length === 1) docInfo[ordem[i]] = { ...d, holder: nomes[0] };
+  }
+}
+
 /** A CONFERÊNCIA (`_docReview`) lê melhor que a classificação rápida (`_docInfo`) — Fabio 24/11, Fernanda Karita: o classificador leu a ASSINATURA do RG como nome
  *  ("MILDUNETE SOUZA PINTO", "MILDINETE SOUZA PRADO") e chamou print de tela (busca no Google, tela do app do banco) de "DOCUMENTO NAO IDENTIFICADO" — a pasta
  *  nomeava e guardava por ele (RG com nome errado, prints em COMPRADOR). Vale a conferência quando: a classificação não identificou e a conferência diz que NÃO é
@@ -421,6 +446,7 @@ async function organizeLead(lead: {
   const cf = { ...((freshLead?.customFields as Record<string, unknown>) || {}) };
   const vendedores = isHab ? vendedoresDoImovel(cf) : [];
   aplicarConferencia(docInfo, (cf._docReview || {}) as Record<string, any>, [...buyers, ...vendedores]); // nome e pasta pela leitura da conferência quando ela é melhor (Fabio 24/11)
+  versoHerdaTitular([...attachments, ...extras].map((a) => a.id), docInfo); // verso do RG sem nome = da frente que veio junto (Fabio 10/12)
   // Documento só com o CPF, sem nome impresso (pesquisa cadastral do João Pedro, Fabio 10/12): o titular é quem tem esse CPF no card (comprador ou vendedor).
   try {
     const { pessoasDosDocumentos } = await import('./siopi-documentos.service');
@@ -503,7 +529,7 @@ async function organizeLead(lead: {
       const info = docInfo[attId0];
       // FH: documento pessoal de quem está na certidão de ônus como proprietário = VENDEDOR (Fabio 11/11), mesmo com sobrenome igual ao de um comprador.
       if (info && vendedores.length && !isPropertyDocType(info.type) && !/SIMULACAO|^SALDO DEVEDOR/.test(info.type)
-        && String(info.holder || '').split(/\s*;\s*/).some((h) => vendedores.some((v) => mesmaPessoa(h, v)) && !buyers.some((b) => mesmaPessoa(h, b)))) return 'VENDEDOR';
+        && titularesDe(info.holder).some((h) => vendedores.some((v) => mesmaPessoa(h, v)) && !buyers.some((b) => mesmaPessoa(h, b)))) return 'VENDEDOR';
       if (info && SEM_USO.test(info.type)) return 'DESNECESSARIO';
       if (info && /^AUTORIZACAO USECASA/.test(info.type)) return 'FORMULARIOS'; // autorização USECASA assinada (Santander) — Fabio 05/11
       if (!info) return 'COMPRADOR';

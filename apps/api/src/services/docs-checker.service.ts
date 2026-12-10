@@ -746,6 +746,28 @@ export function comprovanteNoNomeCerto(cf: Record<string, any>, leadName: string
     && String(r.titular || '').split(';').some((t) => aceitos.some((a) => mesmaPessoa(t.trim(), a))));
 }
 
+/** Comprovante de residência = o MESMO da Ficha Cadastral da CAIXA (Fabio 10/12, Windson: "comprovante de residencia precisa ser o mesmo da fc"): com o cadastro CAIXA
+ *  feito a partir da ficha, o comprovante que a ficha usou é o que vale pro processo — data antiga não é problema e não se pede outro. Pura. */
+export function residenciaDaFc(cf: Record<string, any> | null | undefined): boolean {
+  if (!cf?._fichaCadastral) return false;
+  const cad = (cf._caixaCadastro || {}) as Record<string, any>;
+  return /GRAVADO|CONFERIDO/.test(String(cad.status || '')) || Object.values(cad).some((v: any) => v && typeof v === 'object' && /GRAVADO|CONFERIDO/.test(String(v.status || '')));
+}
+const RESID_RX = /COMPROVANTE DE (RESIDENCIA|ENDERECO)|CONTA DE (LUZ|AGUA|ENERGIA)/;
+/** Tira o problema de DATA (antigo/vencido/atualizar) do comprovante de residência quando ele é o da ficha da CAIXA (`residenciaDaFc`). Pura. */
+export function semDataNoComprovanteDaFc(cf: Record<string, any> | null | undefined, review: { problemas: { doc: string; texto: string[] }[] }): void {
+  if (!residenciaDaFc(cf)) return;
+  review.problemas = review.problemas.filter((p) => !(RESID_RX.test(nomeNorm(p.doc)) && categoriasDoErro([p.doc, ...(p.texto || [])]).includes('ANTIGO')));
+}
+/** Cobrança de comprovante "válido/atualizado/o enviado teve problema" quando já chegou um comprovante e ele é o da ficha da CAIXA: sai da lista. Pura. */
+export function semNovoComprovanteDaFc(cf: Record<string, any> | null | undefined, faltando: string[]): string[] {
+  if (!residenciaDaFc(cf)) return faltando;
+  const chegou = Object.values((cf!._docReview || {}) as Record<string, any>).some((r: any) => RESID_RX.test(nomeNorm(r?.tipo)))
+    || Object.values((cf!._docInfo || {}) as Record<string, any>).some((v: any) => RESID_RX.test(nomeNorm(typeof v === 'string' ? v.split('|')[0] : v?.type)));
+  if (!chegou) return faltando;
+  return faltando.filter((f) => !(/comprovante de resid/i.test(f) && /teve problema|v[aá]lido|atualizad|recente|novo|vencid|antig/i.test(f)));
+}
+
 /** A IA do card está ligada AGORA (lido na hora do envio — a conferência demora e a equipe pode ter desligado nesse meio-tempo; Fabio 14/11). */
 async function iaLigadaAgora(leadId: string): Promise<boolean> {
   const l = await prisma.lead.findUnique({ where: { id: leadId }, select: { aiAutoReplyActive: true, customFields: true } });
@@ -766,6 +788,7 @@ export async function checkDocsComplete(accountId: string, leadId: string, io: I
   const review = await reviewReceivedDocs(accountId, leadId).catch((err) => { console.error(`[Docs] leitura dos documentos falhou (${leadId}):`, err?.message || err); return null; });
   // Renda dispensada PELA EQUIPE neste card (marca _rendaDispensada; Fabio 20/10, caso Luiz): problema/dúvida em documento de RENDA não segura o card nem gera cobrança.
   if (review) await filtrarRendaDispensada(leadId, review);
+  if (review) semDataNoComprovanteDaFc(cfLead, review as any); // comprovante = o da ficha da CAIXA (Fabio 10/12)
   // A leitura leva minutos: a IA pode ter sido desligada nesse meio-tempo (Fabio 14/11, Fabricio: a conferência começou com a IA ligada, a equipe desligou durante a leitura e a
   // mensagem saiu mesmo assim). Daqui pra frente vale o estado de AGORA pra falar com o cliente.
   {
@@ -926,6 +949,12 @@ export async function checkDocsComplete(accountId: string, leadId: string, io: I
   // para o processo não ficar parado" — os documentos do VENDEDOR são da contratação, que vem depois da vistoria: também não seguram.
   // Comprovante de residência vale no nome do cliente, do CÔNJUGE ou dos PAIS (Fabio 14/11, Nalia: "ou nome do cliente, esposo, ou dos pais"): com um comprovante desses já
   // recebido, o "comprovante em nome de <cliente>" sai da lista — um comprovante que não chegou (ou no nome de outra pessoa) continua sendo cobrado.
+  // Comprovante de residência = o da ficha da CAIXA (Fabio 10/12, Windson): não se cobra outro "válido/atualizado".
+  if (verdict && !verdict.complete) {
+    const antes = verdict.faltando.length;
+    verdict.faltando = semNovoComprovanteDaFc(cfLead, verdict.faltando);
+    if (antes !== verdict.faltando.length && !verdict.faltando.length && !(review?.problemas.length) && !(review?.duvidas.length) && !(review?.donoPendente.length)) verdict.complete = true;
+  }
   if (verdict && !verdict.complete && comprovanteNoNomeCerto(cfLead, lead.name)) {
     const antes = verdict.faltando.length;
     verdict.faltando = verdict.faltando.filter((f) => !/comprovante de resid[^;]*\bem nome\b/i.test(f));
