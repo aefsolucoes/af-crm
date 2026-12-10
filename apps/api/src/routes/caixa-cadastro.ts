@@ -325,7 +325,7 @@ router.post('/:leadId/produtos/pedir', requirePermission('funnel_manage'), async
   const quem = (await prisma.user.findUnique({ where: { id: req.user!.id }, select: { name: true } }))?.name || 'equipe';
   const ordem = Number(req.body?.ordem) || undefined;
   const modo = req.body?.modo === 'ate' ? 'ate' : 'olhar';
-  const erro = await pedirProdutosCaixa(req.user!.accountId, req.params.leadId, quem, { ordem, modo, formularios: req.body?.formularios === true, avancos: Number(req.body?.avancos) || 0, conta: req.body?.conta ? { tipo: 'corrente', cheque: req.body.conta.cheque !== false, gerar: req.body.conta.gerar === true, ...(typeof req.body.conta.encaminhar === 'boolean' ? { encaminhar: req.body.conta.encaminhar } : {}), ...(req.body.conta.regerar === true ? { regerar: true } : {}), ...(/^\d{1,3}(\.\d{3})*,\d{2}$/.test(String(req.body.conta.limite || '')) ? { limite: String(req.body.conta.limite) } : {}) } : null, cartao: req.body?.cartao === true ? true : (req.body?.cartao && typeof req.body.cartao === 'object' ? { solicitar: req.body.cartao.solicitar === true, bandeira: ['MASTERCARD', 'VISA', 'ELO'].includes(String(req.body.cartao.bandeira || '').toUpperCase()) ? String(req.body.cartao.bandeira).toUpperCase() : undefined, vencimento: /^([1-9]|1\d|2[0-8])$/.test(String(req.body.cartao.vencimento || '')) ? String(req.body.cartao.vencimento) : undefined, limite: /^\d{1,3}(\.\d{3})*,\d{2}$/.test(String(req.body.cartao.limite || '')) ? String(req.body.cartao.limite) : undefined, variante: req.body.cartao.variante ? String(req.body.cartao.variante).slice(0, 60) : undefined } : undefined) }).catch((e) => e?.message || 'erro');
+  const erro = await pedirProdutosCaixa(req.user!.accountId, req.params.leadId, quem, { ordem, modo, formularios: req.body?.formularios === true, quais: Array.isArray(req.body?.quais) ? req.body.quais : undefined, avancos: Number(req.body?.avancos) || 0, conta: req.body?.conta ? { tipo: 'corrente', cheque: req.body.conta.cheque !== false, gerar: req.body.conta.gerar === true, ...(typeof req.body.conta.encaminhar === 'boolean' ? { encaminhar: req.body.conta.encaminhar } : {}), ...(req.body.conta.regerar === true ? { regerar: true } : {}), ...(/^\d{1,3}(\.\d{3})*,\d{2}$/.test(String(req.body.conta.limite || '')) ? { limite: String(req.body.conta.limite) } : {}) } : null, cartao: req.body?.cartao === true ? true : (req.body?.cartao && typeof req.body.cartao === 'object' ? { solicitar: req.body.cartao.solicitar === true, bandeira: ['MASTERCARD', 'VISA', 'ELO'].includes(String(req.body.cartao.bandeira || '').toUpperCase()) ? String(req.body.cartao.bandeira).toUpperCase() : undefined, vencimento: /^([1-9]|1\d|2[0-8])$/.test(String(req.body.cartao.vencimento || '')) ? String(req.body.cartao.vencimento) : undefined, limite: /^\d{1,3}(\.\d{3})*,\d{2}$/.test(String(req.body.cartao.limite || '')) ? String(req.body.cartao.limite) : undefined, variante: req.body.cartao.variante ? String(req.body.cartao.variante).slice(0, 60) : undefined } : undefined) }).catch((e) => e?.message || 'erro');
   if (erro) return res.status(400).json({ error: erro });
   res.json({ ok: true });
 });
@@ -353,8 +353,16 @@ router.post('/:leadId/mo30844', requirePermission('funnel_manage'), async (req: 
 });
 // PDF do "Imprimir Formulário" da conta/cartão (extensão) → pasta FORMULARIOS do Drive (Fabio 23/11).
 router.post('/:leadId/produtos/formulario', async (req: AuthRequest, res: Response) => {
+  // Ficha cadastral impressa de Formulários Enviados (Fabio 10/12) → mesmo lugar e nome da ficha que sai no fim do cadastro.
+  if (req.body?.qual === 'ficha' && req.body?.pdf) {
+    const l = await prisma.lead.findFirst({ where: { id: req.params.leadId, accountId: req.user!.accountId }, select: { customFields: true } });
+    const ordem = Number(((l?.customFields || {}) as any)._caixaProdutos?.ordem) || 1;
+    const e = await salvarFormularioCaixa(req.user!.accountId, req.params.leadId, ordem, String(req.body.pdf)).catch((x) => x?.message || 'erro');
+    if (e) return res.status(400).json({ error: e });
+    return res.json({ ok: true });
+  }
   const qual = req.body?.qual === 'conta' ? 'conta' : req.body?.qual === 'cartao' ? 'cartao' : null;
-  if (!qual || !req.body?.pdf) return res.status(400).json({ error: 'qual (conta|cartao) e pdf obrigatórios' });
+  if (!qual || !req.body?.pdf) return res.status(400).json({ error: 'qual (ficha|conta|cartao) e pdf obrigatórios' });
   const erro = await salvarFormularioProduto(req.user!.accountId, req.params.leadId, qual, String(req.body.pdf), req.body?.proposta ? String(req.body.proposta) : undefined).catch((e) => e?.message || 'erro');
   if (erro) return res.status(400).json({ error: erro });
   res.json({ ok: true });

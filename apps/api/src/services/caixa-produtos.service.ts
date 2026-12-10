@@ -57,7 +57,7 @@ export function titularDosProdutos(cf: Cf, ordem?: number): { ordem: number; nom
 }
 
 /** A equipe pede a conta/cartão (1ª fase: só consulta). Erro em texto. */
-export async function pedirProdutosCaixa(accountId: string, leadId: string, por: string, opts: { ordem?: number; modo?: 'olhar' | 'ate'; avancos?: number; conta?: { tipo: 'corrente'; cheque: boolean; gerar: boolean; limite?: string; encaminhar?: boolean; regerar?: boolean } | null; cartao?: boolean | { solicitar?: boolean; bandeira?: string; vencimento?: string; limite?: string; variante?: string }; formularios?: boolean } = {}): Promise<string | null> {
+export async function pedirProdutosCaixa(accountId: string, leadId: string, por: string, opts: { ordem?: number; modo?: 'olhar' | 'ate'; avancos?: number; conta?: { tipo: 'corrente'; cheque: boolean; gerar: boolean; limite?: string; encaminhar?: boolean; regerar?: boolean } | null; cartao?: boolean | { solicitar?: boolean; bandeira?: string; vencimento?: string; limite?: string; variante?: string }; formularios?: boolean; quais?: string[] } = {}): Promise<string | null> {
   const l = await prisma.lead.findFirst({ where: { id: leadId, accountId }, select: { customFields: true } });
   if (!l) return 'Lead não encontrado';
   const cf = (l.customFields || {}) as Cf;
@@ -78,10 +78,14 @@ export async function pedirProdutosCaixa(accountId: string, leadId: string, por:
   if (opts.formularios) {
     await salvarProd(leadId, (x) => {
       if (x.status && x.status !== 'FILA') x.anteriores = [...(x.anteriores || []), { status: x.status, fim: x.fim, modo: x.modo }].slice(-5);
-      Object.assign(x, { status: 'FILA', modo: 'formularios', imprimir: true, avancos: 0, conta: null, cartao: null, ordem: t.ordem, nome: t.nome, pedidoEm: new Date().toISOString(), por, tentativas: 0 });
+      // `quais` (Fabio 10/12: "PODE IR EM FORMULÁRIOS ENVIADOS E IMPRIMIR A FICHA CADASTRO DELE LÁ, INCLUSIVE QUALQUER FORMULÁRIO QUE PRECISAR"): ficha | conta | cartao;
+      // sem `quais` = conta e cartão, como antes. NUNCA refazer o cadastro pra ter a ficha.
+      Object.assign(x, { status: 'FILA', modo: 'formularios', imprimir: true, quais: quaisFormularios(opts.quais), avancos: 0, conta: null, cartao: null, ordem: t.ordem, nome: t.nome, pedidoEm: new Date().toISOString(), por, tentativas: 0 });
       delete x.inicio; delete x.fim;
     });
-    await note(leadId, `📄 Formulários da conta e do cartão CAIXA de ${t.nome} (proponente) pedidos por ${por} — a extensão abre Formulários Enviados, clica só no "imprimir" das linhas da conta e do cartão e salva o PDF na pasta FORMULARIOS do Drive (não clica em mais nada).`);
+    const rot: Record<string, string> = { ficha: 'ficha cadastral', conta: 'conta', cartao: 'cartão' };
+    const qs = quaisFormularios(opts.quais).map((q) => rot[q]).join(', ');
+    await note(leadId, `📄 Formulários CAIXA de ${t.nome} (${qs}) pedidos por ${por} — a extensão abre Formulários Enviados, clica só no "imprimir" dessas linhas e salva o PDF na pasta FORMULARIOS do Drive (não clica em mais nada).`);
     return null;
   }
   // Com a conta definida (Fabio 19/11: "com cheque especial") a tela do endereço precisa ser avançada: no mínimo 1.
@@ -114,7 +118,7 @@ export async function proximoProdutosCaixa(accountId: string): Promise<any | nul
     const t = titularDosProdutos(cf, st.ordem);
     if ('erro' in t) { await salvarProd(id, (x) => { x.status = `PAROU: ${t.erro}`; x.fim = new Date().toISOString(); }); await note(id, `⏸️ Conta/cartão CAIXA: ${t.erro}.`); continue; }
     await salvarProd(id, (x) => { x.status = 'RODANDO'; x.inicio = new Date().toISOString(); x.tentativas = (x.tentativas || 0) + 1; });
-    return { tipo: 'produtos', formularios: st.imprimir === true, modo: st.modo || 'olhar', avancos: Number(st.avancos) || 0, conta: st.conta || null, cartao: st.cartao ? { ...st.cartao, ...(st.cartao.solicitar ? { email: t.email } : {}) } : null, leadId: id, leadName: l!.name, ordem: t.ordem, nome: t.nome, cpf: t.cpf };
+    return { tipo: 'produtos', formularios: st.imprimir === true, quais: st.imprimir === true ? quaisFormularios(st.quais) : null, modo: st.modo || 'olhar', avancos: Number(st.avancos) || 0, conta: st.conta || null, cartao: st.cartao ? { ...st.cartao, ...(st.cartao.solicitar ? { email: t.email } : {}) } : null, leadId: id, leadName: l!.name, ordem: t.ordem, nome: t.nome, cpf: t.cpf };
   }
   return null;
 }
@@ -191,6 +195,12 @@ export async function salvarFormularioProduto(accountId: string, leadId: string,
     }
   }
   return null;
+}
+
+/** Formulários que a extensão imprime de Formulários Enviados (Fabio 10/12): ficha cadastral, conta, cartão. Sem pedido = conta e cartão. Pura. */
+export function quaisFormularios(q: unknown): string[] {
+  const ok = (Array.isArray(q) ? q : []).map((x) => String(x)).filter((x) => ['ficha', 'conta', 'cartao'].includes(x));
+  return ok.length ? [...new Set(ok)] : ['cartao', 'conta'];
 }
 
 /** "Número da Conta: 3444.3701.000560160616-8" do formulário de abertura de conta do Caixa Aqui (33.205). Pura. */
