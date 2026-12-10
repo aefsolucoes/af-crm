@@ -4,7 +4,7 @@
  *   IMÓVEL: certidão de matrícula válida.
  *   VENDEDOR: certidão de nascimento, casamento ou óbito; documento de identificação dos vendedores; pesquisa cadastral.
  *   PROPONENTE: certidão de casamento quando for casado; comprovante de renda (3 últimos contracheques, extrato do INSS e afins); comprovante de residência;
- *     DAMP FGTS preenchido só com saque do FGTS ou recurso do FGTS no financiamento; DIRPF quando houver; documento de identificação; FC assinada; MO30844 assinado.
+ *     DAMP FGTS preenchido só com saque do FGTS ou recurso do FGTS no financiamento; DIRPF de TODOS que compõem renda (Fabio 10/12: "não apenas de um proponente, ambos estão compondo renda"); documento de identificação; FC assinada; MO30844 assinado.
  *   COMERCIAL: pesquisa cadastral de quem é o dossiê comercial; proposta de conta; proposta de cartão.
  * Os nomes dos tipos são os da tela do SICTD (lidos em 10/12, processo 90 / modalidade 21). O arquivo de cada tipo vem do plano dos documentos do SIOPI (montarPlano),
  * que já sabe o que é cada arquivo da pasta e de quem é. */
@@ -67,7 +67,7 @@ export type RendaFc = { usar: string[]; semRenda: boolean; falta: string | null;
 /** Uma peça de DIRPF lida (declaração ou recibo) — conferirIr/regrasIr. */
 export type PecaIr = { arquivo: string; documento: 'declaracao' | 'recibo'; exercicio: string; retificadora: boolean; recibo: string | null; reciboAnterior: string | null };
 
-export function planoSictd(itens: ItemPlano[], pessoas: Pessoa[], o: { proponenteCpf: string; casados: string[]; fgts: boolean; hoje: string; pesquisas: (Arq & { cpf: string })[]; renda?: Record<string, RendaFc>; ir?: Record<string, { faltas: string[]; alertas: string[] }> }): Omit<ConferenciaSictd, 'at' | 'fgts'> {
+export function planoSictd(itens: ItemPlano[], pessoas: Pessoa[], o: { proponenteCpf: string; casados: string[]; fgts: boolean; hoje: string; pesquisas: (Arq & { cpf: string })[]; renda?: Record<string, RendaFc>; ir?: Record<string, { faltas: string[]; alertas: string[] }>; compoemRenda?: string[] }): Omit<ConferenciaSictd, 'at' | 'fgts'> {
   const out = new Map<string, ItemSictd>(); const faltando: string[] = []; const alertas: string[] = [];
   const nomeDe = (cpf: string) => pessoas.find((p) => p.cpf === cpf)?.nome || '';
   const por = (t: Tipo, cpf: string, arqs: Arq[], emissao: string | null, al: string[] = []) => {
@@ -120,7 +120,7 @@ export function planoSictd(itens: ItemPlano[], pessoas: Pessoa[], o: { proponent
     const pq = o.pesquisas.filter((a) => a.cpf === v.cpf);
     if (pq.length) por(T.vPesquisa, v.cpf, pq, null); else faltando.push(`VENDEDOR: pesquisa cadastral de ${v.nome} — CPF ${cpfF(v.cpf)}`);
   }
-  // Proponente (compradores): identidade, FC assinada, renda, residência, casamento se casado, MO30844 assinado, DAMP só com FGTS; DIRPF quando houver.
+  // Proponente (compradores): identidade, FC assinada, renda, residência, casamento se casado, MO30844 assinado, DAMP só com FGTS; DIRPF de cada um que compõe renda.
   for (const c of compradores) {
     if (!itens.some((i) => i.cpf === c.cpf && i.grupo === 'identidade')) faltando.push(`PROPONENTE: documento de identificação de ${c.nome}`);
     if (!itens.some((i) => i.cpf === c.cpf && i.grupo === 'ficha')) faltando.push(`PROPONENTE: ficha cadastral (FC) assinada de ${c.nome}`);
@@ -129,6 +129,8 @@ export function planoSictd(itens: ItemPlano[], pessoas: Pessoa[], o: { proponent
     const rf = o.renda?.[c.cpf];
     if (rf) { if (rf.falta) faltando.push(`PROPONENTE: ${rf.falta}`); for (const a of rf.alertas) alertas.push(a); }
     const irc = o.ir?.[c.cpf];
+    // Fabio 10/12 (Fernanda): "a dirf foi apenas a do joao, precisa da fernanda tbm, nao apenas de um proponente, ambos estao compondo renda".
+    if (o.compoemRenda?.includes(c.cpf) && !itens.some((i) => i.cpf === c.cpf && i.grupo === 'ir')) faltando.push(`PROPONENTE: a DIRPF de ${c.nome}, com recibo (compõe renda — a DIRPF vai de todos que compõem renda)`);
     if (irc) { for (const f of irc.faltas) faltando.push(`PROPONENTE: ${f}`); for (const a of irc.alertas) alertas.push(a); }
     else if (!renda.length && !itens.some((i) => i.cpf === c.cpf && i.grupo === 'ir')) alertas.push(`sem comprovante de renda de ${c.nome} na pasta (só falta se ${curto(c.nome)} tem renda na FC)`);
     if (o.casados.includes(c.cpf) && !itens.some((i) => i.cpf === c.cpf && i.grupo === 'estado civil' && i.tipo !== '57')) faltando.push(`PROPONENTE: certidão de casamento de ${c.nome} (casado)`);
@@ -296,7 +298,7 @@ export async function conferirSictd(accountId: string, leadId: string, por: stri
   }))).filter((x): x is Arq & { cpf: string } => !!x);
   const hoje = new Date().toLocaleDateString('pt-BR', { timeZone: 'America/Sao_Paulo' });
   // Renda: a FC assinada de cada comprador × os comprovantes de renda dele (Fabio 10/12).
-  const renda: Record<string, RendaFc> = {}; const irCheck: Record<string, { faltas: string[]; alertas: string[] }> = {};
+  const renda: Record<string, RendaFc> = {}; const irCheck: Record<string, { faltas: string[]; alertas: string[] }> = {}; const compoemRenda: string[] = [];
   await Promise.all(pessoas.filter((p) => p.papel === 'COMPRADOR').map(async (p) => {
     const fc = plano.itens.find((i) => i.cpf === p.cpf && i.grupo === 'ficha')?.arquivos[0];
     const cs = [...new Map(plano.itens.filter((i) => i.cpf === p.cpf && i.grupo === 'renda').flatMap((i) => i.arquivos).map((f) => [f.id, f])).values()];
@@ -305,8 +307,10 @@ export async function conferirSictd(accountId: string, leadId: string, por: stri
     const ficha = fp && Number(fp.rendaBrutaMensal) > 0 ? { bruta: Number(fp.rendaBrutaMensal), fonte: String(fp.fontes?.rendaBrutaMensal || '') } : null;
     if (irs.length) irCheck[p.cpf] = await conferirIr(accountId, p.nome, irs).catch((e) => ({ faltas: [], alertas: [`DIRPF de ${p.nome} não conferida (${String(e?.message || e).slice(0, 60)})`] }));
     if (fc) renda[p.cpf] = await rendaDaFc(accountId, p.nome, fc, cs, { ir: irs, ficha }).catch((e) => ({ usar: cs.map((c) => c.id), semRenda: false, falta: null, alertas: [`renda de ${p.nome} não conferida com a FC (${String(e?.message || e).slice(0, 60)})`] }));
+    // Compõe renda = a FC (ou a ficha do card) tem renda dele.
+    if ((renda[p.cpf] && !renda[p.cpf].semRenda) || ficha) compoemRenda.push(p.cpf);
   }));
-  const r = planoSictd(plano.itens, pessoas, { proponenteCpf: prop.cpf, casados, fgts, hoje, pesquisas, renda, ir: irCheck });
+  const r = planoSictd(plano.itens, pessoas, { proponenteCpf: prop.cpf, casados, fgts, hoje, pesquisas, renda, ir: irCheck, compoemRenda });
   const conf: ConferenciaSictd = { at: new Date().toISOString(), ...r, fgts };
   await prisma.$executeRaw`UPDATE "Lead" SET "customFields" = jsonb_set(COALESCE("customFields", '{}'::jsonb), '{_siopiProposta,sictdConferencia}', ${JSON.stringify(conf)}::jsonb, true) WHERE id = ${leadId}`;
   await prisma.note.create({ data: { leadId, type: 'COMMENT', content: `🏠 SICTD — conferência dos documentos no Drive (${por}):\n${textoSictd(conf)}` } }).catch(() => {});
