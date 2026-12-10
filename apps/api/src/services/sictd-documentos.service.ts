@@ -345,8 +345,13 @@ export async function arquivoSictd(accountId: string, leadId: string, chave: str
   const nome = norm(`${it.nome.slice(0, 50)} ${it.quem}`).slice(0, 90);
   const bufs: { b: Buffer; m: string }[] = [];
   // DIRPF com retificadora: na ordem original → retificadora 1 → 2…, cada declaração seguida do recibo dela (nomes que o organizador dá — irpf-receita).
-  const ordIr = (n: string) => { const u = norm(n); const k = /ORIGINAL/.test(u) ? 0 : Number((u.match(/RETIFICADORA (\d+)/) || [])[1] || 99); return k * 2 + (/^RECIBO/.test(u) ? 1 : 0); };
-  if (it.arquivos.some((f) => /ORIGINAL|RETIFICADORA/i.test(f.name))) it.arquivos.sort((x, y) => ordIr(x.name) - ordIr(y.name));
+  // Cada pessoa junta, na ordem em que aparece (João Pedro, depois Fernanda); dentro dela, declaração → recibo de cada uma.
+  const ordIr = (n: string) => { const u = norm(n); const k = /ORIGINAL/.test(u) ? 0 : Number((u.match(/RETIFICADORA (\d+)/) || [])[1] || 0); return k * 2 + (/^RECIBO/.test(u) ? 1 : 0); };
+  const pessoaIr = (n: string) => norm(n).replace(/\b(PDF|JPE?G|PNG)$/, '').replace(/^(RECIBO )?(DO |DE )?IMPOSTO DE RENDA( ORIGINAL| RETIFICADORA \d+)?( COM RECIBO)? ?/, '').replace(/ \d+$/, '').trim();
+  if (it.arquivos.some((f) => /ORIGINAL|RETIFICADORA/i.test(f.name))) {
+    const ordem = [...new Set(it.arquivos.map((f) => pessoaIr(f.name)))];
+    it.arquivos = [...it.arquivos].sort((x, y) => ordem.indexOf(pessoaIr(x.name)) - ordem.indexOf(pessoaIr(y.name)) || ordIr(x.name) - ordIr(y.name));
+  }
   for (const f of it.arquivos) bufs.push({ b: await google.downloadDriveFile(accountId, f.id, f.mimeType), m: f.mimeType });
   if (bufs.length === 1 && bufs[0].m === 'application/pdf') return { nome: `${nome}.pdf`, mimeType: 'application/pdf', base64: bufs[0].b.toString('base64') };
   const { PDFDocument } = await import('pdf-lib');
