@@ -48,7 +48,7 @@ const ord = (d: string) => d.split('/').reverse().join('');
 const curto = (nome: string) => { const x = String(nome).split(' '); return x.slice(0, /^(JOAO|JOSE|MARIA|ANA|LUIZ|LUIS|ROSA)$/.test(norm(x[0])) ? 2 : 1).join(' '); };
 /** CPF por extenso (000.000.000-00): na anotação vira botão de copiar (Fabio 10/12: "O CRM DEVE FORNECER COM OPÇÃO DE COPIAR OS CPF DE CADA UM"). */
 const cpfF = (c: string) => String(c || '').replace(/\D/g, '').replace(/(\d{3})(\d{3})(\d{3})(\d{2})/, '$1.$2.$3-$4');
-const PESQUISA = /^(PESQUISA CADASTRAL|SICOW|CONRES|CONSULTA CADASTRAL)/;
+const PESQUISA = /PESQUISA CADASTRAL|SICOW|CONRES|CONSULTA CADASTRAL/;
 /** Validade da matrícula pro SICTD: emitida há até 30 dias. */
 export const DIAS_MATRICULA = 30;
 
@@ -63,9 +63,11 @@ export function proponenteDaProposta(st: Cf, compradores: { nome: string; cpf: s
 
 /** Os itens do plano do SIOPI nos tipos do SICTD + o que falta pela lista do Fabio. `pesquisas` = arquivos "PESQUISA CADASTRAL …" da pasta. Pura. */
 /** Renda da FC × comprovantes de um comprador (rendaDaFc): `usar` = ids dos comprovantes que batem com o cadastrado; `semRenda` = a FC não tem renda. */
-export type RendaFc = { usar: string[]; semRenda: boolean; falta: string | null; alertas: string[] };
+export type RendaFc = { usar: string[]; semRenda: boolean; falta: string | null; alertas: string[]; doIr?: boolean };
+/** Uma peça de DIRPF lida (declaração ou recibo) — conferirIr/regrasIr. */
+export type PecaIr = { arquivo: string; documento: 'declaracao' | 'recibo'; exercicio: string; retificadora: boolean; recibo: string | null; reciboAnterior: string | null };
 
-export function planoSictd(itens: ItemPlano[], pessoas: Pessoa[], o: { proponenteCpf: string; casados: string[]; fgts: boolean; hoje: string; pesquisas: (Arq & { cpf: string })[]; renda?: Record<string, RendaFc> }): Omit<ConferenciaSictd, 'at' | 'fgts'> {
+export function planoSictd(itens: ItemPlano[], pessoas: Pessoa[], o: { proponenteCpf: string; casados: string[]; fgts: boolean; hoje: string; pesquisas: (Arq & { cpf: string })[]; renda?: Record<string, RendaFc>; ir?: Record<string, { faltas: string[]; alertas: string[] }> }): Omit<ConferenciaSictd, 'at' | 'fgts'> {
   const out = new Map<string, ItemSictd>(); const faltando: string[] = []; const alertas: string[] = [];
   const nomeDe = (cpf: string) => pessoas.find((p) => p.cpf === cpf)?.nome || '';
   const por = (t: Tipo, cpf: string, arqs: Arq[], emissao: string | null, al: string[] = []) => {
@@ -88,7 +90,7 @@ export function planoSictd(itens: ItemPlano[], pessoas: Pessoa[], o: { proponent
       if (g === 'identidade') por(T.pIdent, it.cpf, it.arquivos, e, it.alertas);
       else if (g === 'ficha') por(T.pFicha, it.cpf, it.arquivos, e);
       else if (g === 'renda') { const rf = o.renda?.[it.cpf]; const arqs = rf && !rf.semRenda && rf.usar.length ? it.arquivos.filter((f) => rf.usar.includes(f.id)) : it.arquivos; if (!(rf?.semRenda) && arqs.length) por(T.pRenda, it.cpf, arqs, e, it.alertas); }
-      else if (g === 'ir') por(T.pIr, it.cpf, it.arquivos, e);
+      else if (g === 'ir') { por(T.pIr, it.cpf, it.arquivos, e); if (o.renda?.[it.cpf]?.doIr) por(T.pRenda, it.cpf, it.arquivos, e); }
       else if (g === 'estado civil' && it.tipo !== '57') por(T.pCasamento, it.cpf, it.arquivos, e);
       else if (g === 'residência') por(T.pResidencia, it.cpf, it.arquivos, e, it.alertas);
       else if (g === 'fgts' && it.tipo === '10700' && o.fgts) por(T.pDamp, it.cpf, it.arquivos, e);
@@ -126,6 +128,8 @@ export function planoSictd(itens: ItemPlano[], pessoas: Pessoa[], o: { proponent
     const renda = itens.filter((i) => i.cpf === c.cpf && i.grupo === 'renda');
     const rf = o.renda?.[c.cpf];
     if (rf) { if (rf.falta) faltando.push(`PROPONENTE: ${rf.falta}`); for (const a of rf.alertas) alertas.push(a); }
+    const irc = o.ir?.[c.cpf];
+    if (irc) { for (const f of irc.faltas) faltando.push(`PROPONENTE: ${f}`); for (const a of irc.alertas) alertas.push(a); }
     else if (!renda.length && !itens.some((i) => i.cpf === c.cpf && i.grupo === 'ir')) alertas.push(`sem comprovante de renda de ${c.nome} na pasta (só falta se ${curto(c.nome)} tem renda na FC)`);
     if (o.casados.includes(c.cpf) && !itens.some((i) => i.cpf === c.cpf && i.grupo === 'estado civil' && i.tipo !== '57')) faltando.push(`PROPONENTE: certidão de casamento de ${c.nome} (casado)`);
   }
@@ -148,19 +152,23 @@ export function planoSictd(itens: ItemPlano[], pessoas: Pessoa[], o: { proponent
 
 const SYSTEM_RENDA = `Você confere a RENDA de UMA pessoa num financiamento da CAIXA. O documento 0 é a FICHA CADASTRAL (FC) da CAIXA dessa pessoa; os seguintes (1, 2, …) são comprovantes de renda (contracheque, extrato do INSS, nota fiscal, pró-labore, extrato…). Devolva só JSON:
 {"fc":[{"fonte":"empregador/fonte pagadora","tipo":"assalariado|aposentado|autonomo|empresario|outro","bruta":0,"liquida":0,"referencia":"mm/aaaa ou vazio"}],"comprovantes":[{"n":1,"fonte":"…","referencia":"mm/aaaa","bruta":0,"liquida":0}]}
-fc = as rendas CADASTRADAS na ficha (seção de renda/ocupação), com os valores exatamente como estão nela; ficha sem renda = []. comprovantes = um por documento 1, 2…; um documento com vários meses = um item por mês, com o mesmo "n". Valores IMPRESSOS: bruta = total de vencimentos/proventos; liquida = líquido a receber; nota fiscal = valor dos serviços nas duas. Números com ponto decimal, sem R$ e sem separador de milhar; o que não estiver escrito = 0.`;
+fc = as rendas CADASTRADAS na ficha (seção de renda/ocupação), com os valores exatamente como estão nela; ficha sem renda = []. comprovantes = um por documento 1, 2…; um documento com vários meses = um item por mês, com o mesmo "n". Valores IMPRESSOS: bruta = total de vencimentos/proventos; liquida = líquido a receber; nota fiscal = valor dos serviços nas duas. Números com ponto decimal, sem R$ e sem separador de milhar; o que não estiver escrito = 0.
+Declaração de IR (DIRPF): um item por fonte de renda dela (rendimentos tributáveis recebidos de PJ/pró-labore, lucros e dividendos, rendimentos de PF/carnê-leão…), com bruta = liquida = o valor ANUAL ÷ 12 e referencia = "anual aaaa" (ano-calendário). Recibo de entrega do IR não tem renda: nenhum item.`;
 const reais = (v: number) => v.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-const perto = (a: number, b: number) => a > 0 && b > 0 && Math.abs(a - b) <= 1;
+const perto = (a: number, b: number) => a > 0 && b > 0 && Math.abs(a - b) <= Math.max(1, b * 0.005);
 
 /** Lê a FC e os comprovantes de renda de um comprador (IA) e compara os valores (código): vai só o comprovante do que foi cadastrado; cadastro que não bate = falta. */
-export async function rendaDaFc(accountId: string, nome: string, fc: Arq, comprovantes: Arq[]): Promise<RendaFc> {
+export async function rendaDaFc(accountId: string, nome: string, fc: Arq, renda: Arq[], extra: { ir?: Arq[]; ficha?: { bruta: number; fonte: string } | null } = {}): Promise<RendaFc> {
+  // A renda da FC pode ter vindo da DIRPF (João Pedro, empresário: FC R$ 11.000 = IR 2025 ÷ 12): o IR entra como comprovante e, se é dele, vai em Renda E em DIRPF (Fabio 10/12).
+  const ir = extra.ir || [];
+  const comprovantes = [...renda, ...ir];
   const apiKey = process.env.ANTHROPIC_API_KEY;
-  const naoLi = (por: string): RendaFc => ({ usar: comprovantes.map((c) => c.id), semRenda: false, falta: null, alertas: [`renda de ${nome} não conferida com a FC (${por})`] });
+  const naoLi = (por: string): RendaFc => ({ usar: renda.map((c) => c.id), semRenda: false, falta: null, alertas: [`renda de ${nome} não conferida com a FC (${por})`] });
   if (!apiKey) return naoLi('sem a chave da IA');
   const google = await import('./google.service');
   const bloco = async (f: Arq) => { const data = (await google.downloadDriveFile(accountId, f.id, f.mimeType)).toString('base64'); return f.mimeType === 'application/pdf' ? { type: 'document', source: { type: 'base64', media_type: 'application/pdf', data } } : { type: 'image', source: { type: 'base64', media_type: f.mimeType, data } }; };
   const content: any[] = [];
-  try { for (const [i, f] of [fc, ...comprovantes].entries()) { content.push({ type: 'text', text: `Documento ${i}${i ? '' : ' (FICHA CADASTRAL)'}: ${f.name}` }); content.push(await bloco(f)); } } catch (e: any) { return naoLi(`não baixei os arquivos: ${String(e?.message || e).slice(0, 60)}`); }
+  try { for (const [i, f] of [fc, ...comprovantes].entries()) { content.push({ type: 'text', text: `Documento ${i}${i ? (i > renda.length ? ' (IMPOSTO DE RENDA)' : '') : ' (FICHA CADASTRAL)'}: ${f.name}` }); content.push(await bloco(f)); } } catch (e: any) { return naoLi(`não baixei os arquivos: ${String(e?.message || e).slice(0, 60)}`); }
   content.push({ type: 'text', text: 'Leia e devolva o JSON.' });
   let o: any = null;
   for (let t = 0; t < 2 && !o; t++) {
@@ -176,14 +184,72 @@ export async function rendaDaFc(accountId: string, nome: string, fc: Arq, compro
   if (!fcs.length) return { usar: [], semRenda: true, falta: null, alertas: [`a FC de ${nome} não tem renda cadastrada: o comprovante de renda dele(a) não vai`] };
   const usar = new Set<string>(); const alertas: string[] = []; const faltas: string[] = [];
   const desc = (r: { fonte: string; bruta: number; liquida: number }) => `${r.fonte || 'renda'} bruta R$ ${reais(r.bruta)}${r.liquida ? `, líquida R$ ${reais(r.liquida)}` : ''}`;
+  const doIr = (n: number) => n > renda.length;
+  let usouIr = false;
   for (const r of fcs) {
     const bate = docs.filter((d) => perto(d.bruta, r.bruta) || perto(d.liquida, r.liquida));
-    if (bate.length) { for (const d of bate) usar.add(comprovantes[d.n - 1].id); continue; }
+    if (bate.length) { for (const d of bate) { if (doIr(d.n)) usouIr = true; else usar.add(comprovantes[d.n - 1].id); } continue; }
+    // A ficha do CRM gravou de onde puxou a renda (fontes.rendaBrutaMensal): o mesmo valor, tirado do IR = o IR é o comprovante.
+    if (ir.length && extra.ficha && perto(r.bruta, extra.ficha.bruta) && /IMPOSTO DE RENDA|IRPF|DIRPF|DECLARACAO/.test(norm(extra.ficha.fonte))) { usouIr = true; continue; }
     const pasta = docs.map((d) => `${comprovantes[d.n - 1].name}${d.ref ? ` (${d.ref})` : ''}: bruta R$ ${reais(d.bruta)}${d.liquida ? `, líquida R$ ${reais(d.liquida)}` : ''}`);
     faltas.push(`a renda da FC de ${nome} (${desc(r)}) não bate com nenhum comprovante da pasta${pasta.length ? ` — ${pasta.join('; ')}` : ''}: corrigir o cadastro ou pôr o comprovante usado`);
   }
-  for (const c of comprovantes) if (!usar.has(c.id) && !faltas.length) alertas.push(`${c.name} não é a renda cadastrada na FC de ${nome}: não vai`);
-  return { usar: [...usar], semRenda: false, falta: faltas.length ? faltas.join(' | ') : null, alertas };
+  if (usouIr) { for (const f of ir) usar.add(f.id); alertas.push(`a renda da FC de ${nome} veio da DIRPF: a DIRPF vai em Comprovante de Renda e em DIRPF`); }
+  for (const c of renda) if (!usar.has(c.id) && !faltas.length) alertas.push(`${c.name} não é a renda cadastrada na FC de ${nome}: não vai`);
+  return { usar: [...usar], semRenda: false, falta: faltas.length ? faltas.join(' | ') : null, alertas, doIr: usouIr };
+}
+
+const SYSTEM_IR = `Você lê UM arquivo de imposto de renda pessoa física (DIRPF) e devolve só JSON: {"pecas":[{"documento":"declaracao"|"recibo","exercicio":"aaaa","retificadora":true|false,"recibo":"número do recibo DESTA declaração, só dígitos, ou null","reciboAnterior":"número do recibo da declaração que esta retifica, só dígitos, ou null"}]}.
+Um arquivo pode ter a declaração e o recibo juntos = duas peças. declaracao = páginas da Declaração de Ajuste Anual; recibo = o "Recibo de Entrega da Declaração". retificadora = true quando está escrito RETIFICADORA (na declaração ou no recibo); ORIGINAL = false. exercicio = o EXERCÍCIO (ano da entrega, ex.: 2026), nunca o ano-calendário. Arquivo que não é IR = {"pecas":[]}.`;
+
+/** Regras da DIRPF do Fabio (10/12) sobre o exercício mais novo: sempre com recibo; com retificadora, vão a ORIGINAL e TODAS as retificações (cada retificadora aponta o recibo da anterior). Pura. */
+export function regrasIr(nome: string, pecas: PecaIr[]): { faltas: string[]; alertas: string[] } {
+  const faltas: string[] = []; const alertas: string[] = [];
+  const ex = pecas.map((p) => p.exercicio).filter((x) => /^\d{4}$/.test(x)).sort().pop();
+  if (!ex) return { faltas, alertas: pecas.length ? [`DIRPF de ${nome}: não achei o exercício (confira o recibo e as retificações)`] : [] };
+  const ps = pecas.filter((p) => p.exercicio === ex);
+  const decl = ps.filter((p) => p.documento === 'declaracao'); const rec = ps.filter((p) => p.documento === 'recibo');
+  const nums = new Set(ps.map((p) => p.recibo).filter(Boolean) as string[]);
+  if (!decl.length) faltas.push(`a declaração da DIRPF ${ex} de ${nome} (na pasta só tem o recibo)`);
+  if (!rec.length) faltas.push(`o recibo de entrega da DIRPF ${ex} de ${nome} (DIRPF vai sempre com recibo)`);
+  if (ps.some((p) => p.retificadora)) {
+    if (!decl.some((p) => !p.retificadora)) faltas.push(`a DIRPF ORIGINAL ${ex} de ${nome}, com recibo (tem retificadora: vão a original e todas as retificações)`);
+    else if (rec.length && !rec.some((p) => !p.retificadora)) faltas.push(`o recibo da DIRPF ORIGINAL ${ex} de ${nome}`);
+    if (rec.length && !rec.some((p) => p.retificadora)) faltas.push(`o recibo da retificadora da DIRPF ${ex} de ${nome}`);
+    for (const p of ps.filter((x) => x.retificadora && x.reciboAnterior)) if (!nums.has(p.reciboAnterior!)) faltas.push(`a declaração anterior que a retificadora ${ex} de ${nome} corrige (recibo nº ${p.reciboAnterior}): vão todas as retificações e a original`);
+  }
+  if (pecas.some((p) => p.exercicio && p.exercicio !== ex)) alertas.push(`DIRPF de ${nome}: tem outro exercício na pasta além do ${ex}`);
+  return { faltas: [...new Set(faltas)], alertas };
+}
+
+/** Lê cada arquivo de IR de um comprador (só as 3 primeiras páginas: tipo, exercício, recibo) e aplica as regras da DIRPF. */
+export async function conferirIr(accountId: string, nome: string, ir: Arq[]): Promise<{ faltas: string[]; alertas: string[] }> {
+  const apiKey = process.env.ANTHROPIC_API_KEY;
+  if (!apiKey || !ir.length) return { faltas: [], alertas: ir.length ? [`DIRPF de ${nome} não conferida (sem a chave da IA)`] : [] };
+  const google = await import('./google.service');
+  const { PDFDocument } = await import('pdf-lib');
+  const pecas: PecaIr[] = []; const naoLi: string[] = [];
+  await Promise.all(ir.map(async (f) => {
+    let buf = await google.downloadDriveFile(accountId, f.id, f.mimeType);
+    if (f.mimeType === 'application/pdf') try { const src = await PDFDocument.load(buf, { ignoreEncryption: true }); if (src.getPageCount() > 3) { const out = await PDFDocument.create(); (await out.copyPages(src, [0, 1, 2])).forEach((pg) => out.addPage(pg)); buf = Buffer.from(await out.save()); } } catch { /* manda inteiro */ }
+    const data = buf.toString('base64');
+    const bloco = f.mimeType === 'application/pdf' ? { type: 'document', source: { type: 'base64', media_type: 'application/pdf', data } } : { type: 'image', source: { type: 'base64', media_type: f.mimeType, data } };
+    for (let t = 0; t < 2; t++) {
+      const res = await fetch('https://api.anthropic.com/v1/messages', { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-api-key': apiKey, 'anthropic-version': '2023-06-01' }, body: JSON.stringify({ model: 'claude-sonnet-5', max_tokens: 800, system: SYSTEM_IR, messages: [{ role: 'user', content: [bloco, { type: 'text', text: 'Leia e devolva o JSON.' }] }] }) }).catch(() => null);
+      if (!res || !res.ok) continue;
+      const j = (await res.json()) as { content: { type: string; text?: string }[] };
+      try {
+        const o = JSON.parse((j.content?.find((b) => b.type === 'text')?.text || '').match(/\{[\s\S]*\}/)?.[0] || '');
+        const dig = (v: unknown) => { const d = String(v ?? '').replace(/\D/g, ''); return d.length >= 6 ? d : null; };
+        for (const p of (o.pecas || []) as any[]) if (p?.documento === 'declaracao' || p?.documento === 'recibo') pecas.push({ arquivo: f.name, documento: p.documento, exercicio: String(p.exercicio || '').replace(/\D/g, '').slice(0, 4), retificadora: p.retificadora === true, recibo: dig(p.recibo), reciboAnterior: dig(p.reciboAnterior) });
+        return;
+      } catch { /* tenta de novo */ }
+    }
+    naoLi.push(f.name);
+  }));
+  const r = regrasIr(nome, pecas);
+  if (naoLi.length) r.alertas.push(`DIRPF de ${nome}: não li ${naoLi.join(', ')}`);
+  return r;
 }
 
 /** Texto da nota: por categoria, tipo → arquivos (de quem); depois o que falta. Pura. */
@@ -211,16 +277,28 @@ export async function conferirSictd(accountId: string, leadId: string, por: stri
   const { extractFolderId } = await import('./google.service');
   const { listar } = await import('./drive-de-fora.service');
   const arqs = await listar(accountId, extractFolderId(String(cf.link_pasta_drive || '')) as string);
-  const pesquisas = arqs.filter((a) => PESQUISA.test(norm(a.name)) && !/ANTIGO/.test(norm(a.path))).map((a) => ({ a, dono: donoDoArquivo(a.name, pessoas) })).filter((x) => x.dono).map(({ a, dono }) => ({ id: a.id, name: a.name, mimeType: a.mimeType, size: a.size, cpf: dono!.cpf }));
+  // Dono pelo CPF impresso na pesquisa (o nome do arquivo vem do Fabio: "…Simplificada ROSANA.pdf", "…wellingotn.pdf"); sem CPF legível, pelo nome do arquivo.
+  const { paginasDoPdf } = await import('./caixa-assinaturas.service');
+  const google = await import('./google.service');
+  const pesquisas = (await Promise.all(arqs.filter((a) => PESQUISA.test(norm(a.name)) && !/ANTIGO|DESNECESSARIO/.test(norm(a.path))).map(async (a) => {
+    let dono: Pessoa | null = null;
+    if (a.mimeType === 'application/pdf') try { const txt = (await paginasDoPdf(await google.downloadDriveFile(accountId, a.id, a.mimeType))).join(' '); const cpfs = [...txt.matchAll(/\d{3}\.?\d{3}\.?\d{3}-?\d{2}/g)].map((m) => m[0].replace(/\D/g, '')); dono = pessoas.find((p) => cpfs.includes(p.cpf)) || null; } catch { /* pelo nome */ }
+    dono = dono || donoDoArquivo(a.name, pessoas) || null;
+    return dono ? { id: a.id, name: a.name, mimeType: a.mimeType, size: a.size, cpf: dono.cpf } : null;
+  }))).filter((x): x is Arq & { cpf: string } => !!x);
   const hoje = new Date().toLocaleDateString('pt-BR', { timeZone: 'America/Sao_Paulo' });
   // Renda: a FC assinada de cada comprador × os comprovantes de renda dele (Fabio 10/12).
-  const renda: Record<string, RendaFc> = {};
+  const renda: Record<string, RendaFc> = {}; const irCheck: Record<string, { faltas: string[]; alertas: string[] }> = {};
   await Promise.all(pessoas.filter((p) => p.papel === 'COMPRADOR').map(async (p) => {
     const fc = plano.itens.find((i) => i.cpf === p.cpf && i.grupo === 'ficha')?.arquivos[0];
     const cs = [...new Map(plano.itens.filter((i) => i.cpf === p.cpf && i.grupo === 'renda').flatMap((i) => i.arquivos).map((f) => [f.id, f])).values()];
-    if (fc) renda[p.cpf] = await rendaDaFc(accountId, p.nome, fc, cs).catch((e) => ({ usar: cs.map((c) => c.id), semRenda: false, falta: null, alertas: [`renda de ${p.nome} não conferida com a FC (${String(e?.message || e).slice(0, 60)})`] }));
+    const irs = [...new Map(plano.itens.filter((i) => i.cpf === p.cpf && i.grupo === 'ir').flatMap((i) => i.arquivos).map((f) => [f.id, f])).values()];
+    const fp = ((cf._fichaCadastral?.participantes || []) as any[]).find((x) => String(x?.cpf || '').replace(/\D/g, '') === p.cpf);
+    const ficha = fp && Number(fp.rendaBrutaMensal) > 0 ? { bruta: Number(fp.rendaBrutaMensal), fonte: String(fp.fontes?.rendaBrutaMensal || '') } : null;
+    if (irs.length) irCheck[p.cpf] = await conferirIr(accountId, p.nome, irs).catch((e) => ({ faltas: [], alertas: [`DIRPF de ${p.nome} não conferida (${String(e?.message || e).slice(0, 60)})`] }));
+    if (fc) renda[p.cpf] = await rendaDaFc(accountId, p.nome, fc, cs, { ir: irs, ficha }).catch((e) => ({ usar: cs.map((c) => c.id), semRenda: false, falta: null, alertas: [`renda de ${p.nome} não conferida com a FC (${String(e?.message || e).slice(0, 60)})`] }));
   }));
-  const r = planoSictd(plano.itens, pessoas, { proponenteCpf: prop.cpf, casados, fgts, hoje, pesquisas, renda });
+  const r = planoSictd(plano.itens, pessoas, { proponenteCpf: prop.cpf, casados, fgts, hoje, pesquisas, renda, ir: irCheck });
   const conf: ConferenciaSictd = { at: new Date().toISOString(), ...r, fgts };
   await prisma.$executeRaw`UPDATE "Lead" SET "customFields" = jsonb_set(COALESCE("customFields", '{}'::jsonb), '{_siopiProposta,sictdDocs}', ${JSON.stringify(conf)}::jsonb, true) WHERE id = ${leadId}`;
   await prisma.note.create({ data: { leadId, type: 'COMMENT', content: `🏠 SICTD — conferência dos documentos no Drive (${por}):\n${textoSictd(conf)}` } }).catch(() => {});
