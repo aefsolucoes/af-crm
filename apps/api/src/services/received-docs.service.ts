@@ -3,6 +3,7 @@ import { prisma } from '../lib/prisma';
 import { organizeReceivedDocsFolder, downloadDriveFileForVision, isStickerAttachment, isScreenshotAttachment, getDrive, extractFolderId, findFolder, listFolderContents } from './google.service';
 export { isStickerAttachment, isScreenshotAttachment };
 import { logActivity } from './activity.service';
+import { lerIrpfReceita, prefixosIrpf, type PecaReceita } from './irpf-receita';
 import { SIMULACAO_ARQUIVO_RE, manterUmaSimulacao, nomeForaDaPasta, type Motivo } from './simulacao-pasta.service';
 
 
@@ -169,6 +170,23 @@ export async function classifyDocument(accountId: string, att: AttachmentForVisi
 }
 
 export const ehMatriculaTipo = (t: string) => /^(MATRICULA|CERTIDAO DE ONUS)/.test(String(t || '').toUpperCase().normalize('NFD').replace(/[\u0300-\u036f]/g, ''));
+
+/** DIRPF já lidas no formato da Receita (id do arquivo no Drive → peças), pra não baixar de novo a cada reorganização. */
+const irpfLido = new Map<string, PecaReceita[]>();
+/** Prefixo do nome de cada arquivo de DIRPF da pasta (ORIGINAL / RETIFICADORA n quando a pessoa tem retificadora) — `prefixosIrpf`. */
+async function prefixosDaDirpf(accountId: string, files: { driveFileId: string; fileName: string; mimeType: string | null }[], docInfo: Record<string, DocInfo | null>, attIdByDriveId: Map<string, string>): Promise<Map<string, string>> {
+  const ir = files.filter((f) => f.mimeType === 'application/pdf' && /IMPOSTO DE RENDA|IRPF|DECLARACAO DE IMPOSTO/.test(docInfo[attIdByDriveId.get(f.driveFileId) || '']?.type || ''));
+  if (!ir.length) return new Map();
+  const { downloadDriveFile } = await import('./google.service');
+  const { paginasDoPdf } = await import('./caixa-assinaturas.service');
+  const arqs: { id: string; pecas: PecaReceita[] }[] = [];
+  for (const f of ir) {
+    let p = irpfLido.get(f.driveFileId);
+    if (!p) { p = await downloadDriveFile(accountId, f.driveFileId, 'application/pdf').then(paginasDoPdf).then(lerIrpfReceita).catch(() => [] as PecaReceita[]); irpfLido.set(f.driveFileId, p); }
+    arqs.push({ id: f.driveFileId, pecas: p });
+  }
+  return prefixosIrpf(arqs);
+}
 
 /** Palpite do tipo de documento pelo NOME do arquivo (só pra anotar na pasta quando o arquivo não abre). */
 export function chuteTipoPeloNome(fileName: string): string {
@@ -450,6 +468,8 @@ async function organizeLead(lead: {
 
   const clientFolderName = folderNameFor(lead);
   const vistosDeFora = (cf._driveDeFora || {}) as Record<string, unknown>;
+  // DIRPF da Receita com retificadora (Fabio 10/12, Fernanda): cada arquivo leva ORIGINAL / RETIFICADORA n no nome — sem isso viravam "IMPOSTO DE RENDA …", "… 2", "… 3".
+  const prefIr = await prefixosDaDirpf(lead.accountId, files, docInfo, attIdByDriveId).catch((e: any) => { console.error('[DocsRecebidos] DIRPF:', e?.message); return new Map<string, string>(); });
   const result = await organizeReceivedDocsFolder(lead.accountId, {
     files,
     clientFolderName,
@@ -467,6 +487,8 @@ async function organizeLead(lead: {
       const info = docInfo[attId];
       if (info === null) return null;
       if (paginas.has(attId)) return paginas.get(attId)!.nome;
+      const pIr = prefIr.get(f.driveFileId);
+      if (info && pIr) return `${pIr}${info.holder ? ` ${info.holder.split(' ').slice(0, 2).join(' ')}` : ''}`;
       // Print de simulação do CLIENTE (vai pra RAIZ): nome com "SIMULACAO" seria tomado por simulação da gente na regra "uma simulação só na pasta"
       // (simulacao-pasta.service) — a quitação do app do banco vira SALDO DEVEDOR; outro nome que ainda pareça simulação fica com o nome original.
       if (info && /SIMULACAO/.test(info.type)) { const q = docLabel(info).replace(/^SIMULACAO DE QUITACAO/, 'SALDO DEVEDOR - QUITACAO'); return SIMULATION_FILE_RE.test(q) ? '' : q; }

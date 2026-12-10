@@ -10,6 +10,7 @@
  * que já sabe o que é cada arquivo da pasta e de quem é. */
 import { prisma } from '../lib/prisma';
 import { montarPlano, pessoasDosDocumentos, donoDoArquivo, juntarNoPdf, type ItemPlano, type Pessoa } from './siopi-documentos.service';
+import { lerIrpfReceita, numerarIrpf, type PecaReceita } from './irpf-receita';
 
 type Cf = Record<string, any>;
 type Arq = { id: string; name: string; mimeType: string; size: number };
@@ -65,7 +66,7 @@ export function proponenteDaProposta(st: Cf, compradores: { nome: string; cpf: s
 /** Renda da FC × comprovantes de um comprador (rendaDaFc): `usar` = ids dos comprovantes que batem com o cadastrado; `semRenda` = a FC não tem renda. */
 export type RendaFc = { usar: string[]; semRenda: boolean; falta: string | null; alertas: string[]; doIr?: boolean };
 /** Uma peça de DIRPF lida (declaração ou recibo) — conferirIr/regrasIr. */
-export type PecaIr = { arquivo: string; documento: 'declaracao' | 'recibo'; exercicio: string; retificadora: boolean; recibo: string | null; reciboAnterior: string | null };
+export type PecaIr = { arquivo: string; documento: 'declaracao' | 'recibo'; exercicio: string; retificadora: boolean; recibo: string | null; reciboAnterior: string | null; numero?: number | null };
 
 export function planoSictd(itens: ItemPlano[], pessoas: Pessoa[], o: { proponenteCpf: string; casados: string[]; fgts: boolean; hoje: string; pesquisas: (Arq & { cpf: string })[]; renda?: Record<string, RendaFc>; ir?: Record<string, { faltas: string[]; alertas: string[] }>; compoemRenda?: string[] }): Omit<ConferenciaSictd, 'at' | 'fgts'> {
   const out = new Map<string, ItemSictd>(); const faltando: string[] = []; const alertas: string[] = [];
@@ -201,24 +202,36 @@ export async function rendaDaFc(accountId: string, nome: string, fc: Arq, renda:
   return { usar: [...usar], semRenda: false, falta: faltas.length ? faltas.join(' | ') : null, alertas, doIr: usouIr };
 }
 
-const SYSTEM_IR = `Você lê UM arquivo de imposto de renda pessoa física (DIRPF) e devolve só JSON: {"pecas":[{"documento":"declaracao"|"recibo","exercicio":"aaaa","retificadora":true|false,"recibo":"número do recibo DESTA declaração, só dígitos, ou null","reciboAnterior":"número do recibo da declaração que esta retifica, só dígitos, ou null"}]}.
-Um arquivo pode ter a declaração e o recibo juntos = duas peças. declaracao = páginas da Declaração de Ajuste Anual; recibo = o "Recibo de Entrega da Declaração". retificadora = true quando está escrito RETIFICADORA (na declaração ou no recibo); ORIGINAL = false. exercicio = o EXERCÍCIO (ano da entrega, ex.: 2026), nunca o ano-calendário. Arquivo que não é IR = {"pecas":[]}.`;
+const SYSTEM_IR = `Você lê UM arquivo de imposto de renda pessoa física (DIRPF) e devolve só JSON: {"pecas":[{"documento":"declaracao"|"recibo","exercicio":"aaaa","retificadora":true|false,"recibo":"número do recibo DESTA declaração, só dígitos, ou null","reciboAnterior":"número do recibo da declaração que esta retifica, só dígitos, ou null","numero":0 para ORIGINAL, n para RETIFICADORA Nº n, null se não está escrito}]}.
+Um arquivo pode ter a declaração e o recibo juntos = duas peças. declaracao = páginas da Declaração de Ajuste Anual; recibo = o "Recibo de Entrega da Declaração". retificadora = true quando está escrito RETIFICADORA (na declaração ou no recibo); ORIGINAL = false. exercicio = o EXERCÍCIO (ano da entrega, ex.: 2026), nunca o ano-calendário. reciboAnterior = SÓ o "Nº do recibo da declaração anterior do exercício de <o mesmo exercício>" da declaração retificadora; o "Nº do recibo da última declaração entregue do exercício de <ano anterior>" é do ano anterior e NÃO é reciboAnterior. A declaração não traz o próprio número de retificação (numero null quando é retificadora). Arquivo que não é IR = {"pecas":[]}.`;
 
 /** Regras da DIRPF do Fabio (10/12) sobre o exercício mais novo: sempre com recibo; com retificadora, vão a ORIGINAL e TODAS as retificações (cada retificadora aponta o recibo da anterior). Pura. */
 export function regrasIr(nome: string, pecas: PecaIr[]): { faltas: string[]; alertas: string[] } {
   const faltas: string[] = []; const alertas: string[] = [];
   const ex = pecas.map((p) => p.exercicio).filter((x) => /^\d{4}$/.test(x)).sort().pop();
   if (!ex) return { faltas, alertas: pecas.length ? [`DIRPF de ${nome}: não achei o exercício (confira o recibo e as retificações)`] : [] };
-  const ps = pecas.filter((p) => p.exercicio === ex);
+  // Número de cada peça (0 = original, n = retificadora n): o recibo diz; a declaração retificadora sai da cadeia (recibo anterior → nº + 1). Fabio 10/12.
+  const ps = numerarIrpf(pecas.filter((p) => p.exercicio === ex).map((p) => ({ ...p, numero: p.numero === undefined ? (p.retificadora ? null : 0) : p.numero })));
   const decl = ps.filter((p) => p.documento === 'declaracao'); const rec = ps.filter((p) => p.documento === 'recibo');
-  const nums = new Set(ps.map((p) => p.recibo).filter(Boolean) as string[]);
-  if (!decl.length) faltas.push(`a declaração da DIRPF ${ex} de ${nome} (na pasta só tem o recibo)`);
-  if (!rec.length) faltas.push(`o recibo de entrega da DIRPF ${ex} de ${nome} (DIRPF vai sempre com recibo)`);
-  if (ps.some((p) => p.retificadora)) {
-    if (!decl.some((p) => !p.retificadora)) faltas.push(`a DIRPF ORIGINAL ${ex} de ${nome}, com recibo (tem retificadora: vão a original e todas as retificações)`);
-    else if (rec.length && !rec.some((p) => !p.retificadora)) faltas.push(`o recibo da DIRPF ORIGINAL ${ex} de ${nome}`);
-    if (rec.length && !rec.some((p) => p.retificadora)) faltas.push(`o recibo da retificadora da DIRPF ${ex} de ${nome}`);
-    for (const p of ps.filter((x) => x.retificadora && x.reciboAnterior)) if (!nums.has(p.reciboAnterior!)) faltas.push(`a declaração anterior que a retificadora ${ex} de ${nome} corrige (recibo nº ${p.reciboAnterior}): vão todas as retificações e a original`);
+  const rot = (k: number) => (k === 0 ? 'ORIGINAL' : `RETIFICADORA ${k}`);
+  const fmtRec = (r: string) => (r.length === 12 ? `${r.slice(0, 2)}.${r.slice(2, 4)}.${r.slice(4, 6)}.${r.slice(6, 8)}.${r.slice(8, 10)}-${r.slice(10)}` : r);
+  if (!ps.some((p) => p.retificadora)) {
+    if (!decl.length) faltas.push(`a declaração da DIRPF ${ex} de ${nome} (na pasta só tem o recibo)`);
+    if (!rec.length) faltas.push(`o recibo de entrega da DIRPF ${ex} de ${nome} (DIRPF vai sempre com recibo)`);
+  } else {
+    // Tem retificadora: vão a ORIGINAL e TODAS as retificações, cada uma com o recibo.
+    const max = Math.max(1, ...ps.map((p) => (typeof p.numero === 'number' ? p.numero : 0)));
+    const semNumero = decl.filter((p) => p.retificadora && p.numero === null);
+    const declFalta: number[] = []; let recFalta = 0;
+    for (let k = 0; k <= max; k++) {
+      if (!decl.some((p) => p.numero === k)) declFalta.push(k);
+      if (!rec.some((p) => p.numero === k)) { recFalta++; faltas.push(`o recibo da DIRPF ${rot(k)} ${ex} de ${nome} (com retificadora vão a original e todas as retificações, cada uma com recibo)`); }
+    }
+    // Declaração retificadora que não deu pra ligar a um recibo (o recibo anterior não está na pasta) é a mais nova: cobre as retificadoras de número maior.
+    const ret = declFalta.filter((k) => k > 0);
+    for (const k of [...declFalta.filter((k) => k === 0), ...ret.slice(0, Math.max(0, ret.length - semNumero.length))]) faltas.push(`a declaração da DIRPF ${rot(k)} ${ex} de ${nome}`);
+    if (!recFalta) for (const p of semNumero) if (p.reciboAnterior && !rec.some((r) => r.recibo === p.reciboAnterior)) faltas.push(`o recibo nº ${fmtRec(p.reciboAnterior)} da DIRPF ${ex} de ${nome} — é o da declaração que a retificadora (${p.arquivo}) corrige`);
+    if (semNumero.some((p) => !p.reciboAnterior)) alertas.push(`DIRPF de ${nome}: não li o recibo anterior numa declaração retificadora — confira a ordem original → retificações`);
   }
   if (pecas.some((p) => p.exercicio && p.exercicio !== ex)) alertas.push(`DIRPF de ${nome}: tem outro exercício na pasta além do ${ex}`);
   return { faltas: [...new Set(faltas)], alertas };
@@ -232,12 +245,18 @@ export async function conferirIr(accountId: string, nome: string, ir: Arq[]): Pr
   if (!apiKey || !ir.length) return { faltas: [], alertas: ir.length ? [`DIRPF de ${nome} não conferida (sem a chave da IA)`] : [] };
   const google = await import('./google.service');
   const { PDFDocument } = await import('pdf-lib');
+  const { paginasDoPdf } = await import('./caixa-assinaturas.service');
   const pecas: PecaIr[] = []; const naoLi: string[] = [];
   for (const f of ir) {
     const k = `${f.id}:${f.size}`;
     const ja = irLido.get(k);
     if (ja) { pecas.push(...ja); continue; }
     let buf = await google.downloadDriveFile(accountId, f.id, f.mimeType);
+    // PDF da Receita (DEC/REC com texto): lido sem IA (Fabio 10/12: "ensina o CRM a ler esse tipo de documento").
+    if (f.mimeType === 'application/pdf') {
+      const daReceita = await paginasDoPdf(buf).then(lerIrpfReceita).catch(() => [] as PecaReceita[]);
+      if (daReceita.length) { const minhas: PecaIr[] = daReceita.map((p) => ({ arquivo: f.name, documento: p.documento, exercicio: p.exercicio, retificadora: p.retificadora, recibo: p.recibo, reciboAnterior: p.reciboAnterior, numero: p.numero })); pecas.push(...minhas); irLido.set(k, minhas); continue; }
+    }
     if (f.mimeType === 'application/pdf') try { const src = await PDFDocument.load(buf, { ignoreEncryption: true }); if (src.getPageCount() > 3) { const out = await PDFDocument.create(); (await out.copyPages(src, [0, 1, 2])).forEach((pg) => out.addPage(pg)); buf = Buffer.from(await out.save()); } } catch { /* manda inteiro */ }
     const data = buf.toString('base64');
     const bloco = f.mimeType === 'application/pdf' ? { type: 'document', source: { type: 'base64', media_type: 'application/pdf', data } } : { type: 'image', source: { type: 'base64', media_type: f.mimeType, data } };
@@ -325,6 +344,9 @@ export async function arquivoSictd(accountId: string, leadId: string, chave: str
   const google = await import('./google.service');
   const nome = norm(`${it.nome.slice(0, 50)} ${it.quem}`).slice(0, 90);
   const bufs: { b: Buffer; m: string }[] = [];
+  // DIRPF com retificadora: na ordem original → retificadora 1 → 2…, cada declaração seguida do recibo dela (nomes que o organizador dá — irpf-receita).
+  const ordIr = (n: string) => { const u = norm(n); const k = /ORIGINAL/.test(u) ? 0 : Number((u.match(/RETIFICADORA (\d+)/) || [])[1] || 99); return k * 2 + (/^RECIBO/.test(u) ? 1 : 0); };
+  if (it.arquivos.some((f) => /ORIGINAL|RETIFICADORA/i.test(f.name))) it.arquivos.sort((x, y) => ordIr(x.name) - ordIr(y.name));
   for (const f of it.arquivos) bufs.push({ b: await google.downloadDriveFile(accountId, f.id, f.mimeType), m: f.mimeType });
   if (bufs.length === 1 && bufs[0].m === 'application/pdf') return { nome: `${nome}.pdf`, mimeType: 'application/pdf', base64: bufs[0].b.toString('base64') };
   const { PDFDocument } = await import('pdf-lib');
