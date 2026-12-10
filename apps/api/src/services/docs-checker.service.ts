@@ -489,7 +489,7 @@ Como decidir:
 1. Senão, escolha a lista certa entre as listas abaixo: Home Equity pessoa física → "Documentos Home Equity"; crédito no nome de empresa (PJ) → "Documentos comprador PJ"; Financiamento Habitacional → a lista do perfil de renda (empresário/autônomo/profissional liberal → empresário; assalariado/CLT → setor privado; servidor público → servidor público).
 2. Documentos pessoais e de renda valem pra CADA participante listado.
 3. Itens marcados "se usar" ou "se houver" não são obrigatórios.
-4. RG ou CNH servem como documento de identificação; certidão de nascimento ou de casamento servem como comprovante de estado civil. CPF (Fabio 14/11, regra GERAL — FH, HE e qualquer produto): o CPF à parte só é cobrado de quem não tem o número em nenhum documento recebido — CNH e CIN sempre trazem o CPF, e o RG/carteira que mostra o número do CPF também supre (linha "CPF" abaixo). HOME EQUITY (Fabio 27/10): de cada participante só se pedem RG/CNH e comprovante de residência (+ os documentos do imóvel) — NUNCA ponha certidão de nascimento/casamento, CPF ou renda em "faltando" na lista "Documentos Home Equity", mesmo que uma versão antiga da lista cite. A documentação completa é só da CAIXA (e das listas do Financiamento Habitacional).
+4. RG ou CNH servem como documento de identificação; certidão de nascimento ou de casamento servem como comprovante de estado civil; SOLTEIRO não precisa de certidão de nascimento — ser solteiro dispensa SÓ ela (Fabio 10/12). CPF (Fabio 14/11, regra GERAL — FH, HE e qualquer produto): o CPF à parte só é cobrado de quem não tem o número em nenhum documento recebido — CNH e CIN sempre trazem o CPF, e o RG/carteira que mostra o número do CPF também supre (linha "CPF" abaixo). HOME EQUITY (Fabio 27/10): de cada participante só se pedem RG/CNH e comprovante de residência (+ os documentos do imóvel) — NUNCA ponha certidão de nascimento/casamento, CPF ou renda em "faltando" na lista "Documentos Home Equity", mesmo que uma versão antiga da lista cite. A documentação completa é só da CAIXA (e das listas do Financiamento Habitacional).
 5. Cônjuges/companheiros: um comprovante de residência e uma certidão de casamento servem para os dois (moram juntos), a não ser que a conversa diga que moram em endereços diferentes.
 5a. COMPROVANTE DE RESIDÊNCIA (Fabio 14/11, regra geral): vale no nome do PRÓPRIO participante, do CÔNJUGE/companheiro ou do PAI/MÃE (filiação do RG/CNH) — "comprovante de endereço no nome da mãe pode ser usado normalmente". Não peça outro no nome do cliente quando chegou um desses. No nome de OUTRA pessoa (irmão, tio, amigo, locador, empresa) NÃO vale: em "faltando", peça um comprovante no nome do participante, do cônjuge ou dos pais.
 6. Se o cliente disse na conversa que algo não se aplica a ele, considere.
@@ -578,7 +578,7 @@ export async function evaluateDocs(accountId: string, leadId: string): Promise<{
   const blocoFh = !ehFh && !caixaRota ? '' : fhSoComprador && cfAll._optouCaixa?.banco === 'BRB'
     ? `FINANCIAMENTO HABITACIONAL — BRB (Fabio 29/10): o BRB analisa com a documentação COMPLETA do comprador pela profissão — a referência é a lista "${perfilTemplate(cfAll)}" abaixo (pessoais + renda). NÃO cobre nada do imóvel nem do vendedor nesta fase: "emitir" vazio e "autorizouEmissao" false.\n\n`
     : fhSoComprador
-    ? `${caixaRota && !ehFh ? 'CAIXA (o cliente pediu a CAIXA — Fabio 01/11)' : 'FINANCIAMENTO HABITACIONAL'} — LISTA QUE VALE (acima de TODAS as listas abaixo; Fabio 29/10${rendaNecessaria ? ' — lista ENXUTA pra rodar na CAIXA' : ''}): de cada ${caixaRota && !ehFh ? 'participante' : 'comprador'}: RG e CPF (a CNH vale pelos dois; RG/CIN que mostra o número do CPF também — aí NÃO cobre o CPF), comprovante de endereço${rendaNecessaria ? ', último contracheque' : ''} e certidão de estado civil (nascimento; casamento; casamento com averbação do divórcio/viuvez). Se for casado, RG e CPF do cônjuge.${rendaNecessaria ? '' : ' NENHUM documento de renda (contracheque, extrato, IR): ninguém pediu renda (Fabio 14/11) — as listas "Documentos comprador …" abaixo valem só pelos documentos pessoais.'} NÃO cobre NADA do imóvel (certidão de ônus/matrícula, escritura, IPTU) nem do vendedor nesta fase: "emitir" vazio e "autorizouEmissao" false. Na "listaUsada" escreva "${caixaRota && !ehFh ? 'CAIXA — participantes' : 'Financiamento Habitacional — comprador'}".\n\n`
+    ? `${caixaRota && !ehFh ? 'CAIXA (o cliente pediu a CAIXA — Fabio 01/11)' : 'FINANCIAMENTO HABITACIONAL'} — LISTA QUE VALE (acima de TODAS as listas abaixo; Fabio 29/10${rendaNecessaria ? ' — lista ENXUTA pra rodar na CAIXA' : ''}): de cada ${caixaRota && !ehFh ? 'participante' : 'comprador'}: RG e CPF (a CNH vale pelos dois; RG/CIN que mostra o número do CPF também — aí NÃO cobre o CPF), comprovante de endereço${rendaNecessaria ? ', último contracheque' : ''} e certidão de estado civil (casamento; casamento com averbação do divórcio/viuvez — SOLTEIRO não precisa de certidão de nascimento, Fabio 10/12). Se for casado, RG e CPF do cônjuge.${rendaNecessaria ? '' : ' NENHUM documento de renda (contracheque, extrato, IR): ninguém pediu renda (Fabio 14/11) — as listas "Documentos comprador …" abaixo valem só pelos documentos pessoais.'} NÃO cobre NADA do imóvel (certidão de ônus/matrícula, escritura, IPTU) nem do vendedor nesta fase: "emitir" vazio e "autorizouEmissao" false. Na "listaUsada" escreva "${caixaRota && !ehFh ? 'CAIXA — participantes' : 'Financiamento Habitacional — comprador'}".\n\n`
     : `FINANCIAMENTO HABITACIONAL (banco ${cfAll._fhChosen?.bank || 'escolhido'}): a referência é a lista que o CRM mandou na conversa depois da escolha do banco. NUNCA use a lista "Documentos Home Equity".\n\n`;
   // Autorização da emissão da certidão: SEM campo (Fabio 15/10) — fica registrada numa ANOTAÇÃO do card (marcador abaixo) e o CRM mesmo lê.
   // A anotação "aceitou na conversa" vem da leitura do modelo desta própria conferência (sem passar por oferta registrada): só vale se a conversa tinha uma OFERTA clara de emissão que o cliente respondeu —
@@ -768,6 +768,19 @@ export function semNovoComprovanteDaFc(cf: Record<string, any> | null | undefine
   return faltando.filter((f) => !(/comprovante de resid/i.test(f) && /teve problema|v[aá]lido|atualizad|recente|novo|vencid|antig/i.test(f)));
 }
 
+/** SOLTEIRO não precisa de certidão de nascimento (Fabio 10/12, Windson: "solteiro nao precisa de certidao de nascimento"; "ser solteiro dispensa apenas a certidao de
+ *  nascimento") — só ela sai: o resto da lista continua. Tira o pedido de certidão de estado civil/nascimento de quem a ficha diz SOLTEIRO. Pura. */
+export function semNascimentoDeSolteiro(cf: Record<string, any> | null | undefined, faltando: string[]): string[] {
+  const ps = (((cf?._fichaCadastral || {}).participantes || []) as any[]).filter((p) => p?.nome).map((p) => ({ nome: String(p.nome), solteiro: /^SOLTEIR/.test(nomeNorm(p.estadoCivil)) }));
+  if (!ps.some((p) => p.solteiro)) return faltando;
+  const citado = (f: string, n: string) => { const t = nomeNorm(f), k = t.indexOf(` ${nomeNorm(n).split(' ')[0]} `); return k >= 0 && mesmaPessoa(t.slice(k + 1), n); };
+  return faltando.filter((f) => {
+    if (!/certid[aã]o de (estado civil|nascimento)/i.test(f) || /casamento com averba|div[oó]rcio|vi[uú]v/i.test(f.replace(/\([^)]*\)/g, ''))) return true;
+    const quem = ps.filter((p) => citado(` ${f} `, p.nome));
+    return !(quem.length && quem.every((p) => p.solteiro)); // pedido só de solteiro(s) sai; se cita alguém casado, fica
+  });
+}
+
 /** A IA do card está ligada AGORA (lido na hora do envio — a conferência demora e a equipe pode ter desligado nesse meio-tempo; Fabio 14/11). */
 async function iaLigadaAgora(leadId: string): Promise<boolean> {
   const l = await prisma.lead.findUnique({ where: { id: leadId }, select: { aiAutoReplyActive: true, customFields: true } });
@@ -949,10 +962,10 @@ export async function checkDocsComplete(accountId: string, leadId: string, io: I
   // para o processo não ficar parado" — os documentos do VENDEDOR são da contratação, que vem depois da vistoria: também não seguram.
   // Comprovante de residência vale no nome do cliente, do CÔNJUGE ou dos PAIS (Fabio 14/11, Nalia: "ou nome do cliente, esposo, ou dos pais"): com um comprovante desses já
   // recebido, o "comprovante em nome de <cliente>" sai da lista — um comprovante que não chegou (ou no nome de outra pessoa) continua sendo cobrado.
-  // Comprovante de residência = o da ficha da CAIXA (Fabio 10/12, Windson): não se cobra outro "válido/atualizado".
+  // Comprovante de residência = o da ficha da CAIXA (Fabio 10/12, Windson): não se cobra outro "válido/atualizado". Solteiro na CAIXA: sem certidão de nascimento.
   if (verdict && !verdict.complete) {
     const antes = verdict.faltando.length;
-    verdict.faltando = semNovoComprovanteDaFc(cfLead, verdict.faltando);
+    verdict.faltando = semNascimentoDeSolteiro(cfLead, semNovoComprovanteDaFc(cfLead, verdict.faltando));
     if (antes !== verdict.faltando.length && !verdict.faltando.length && !(review?.problemas.length) && !(review?.duvidas.length) && !(review?.donoPendente.length)) verdict.complete = true;
   }
   if (verdict && !verdict.complete && comprovanteNoNomeCerto(cfLead, lead.name)) {
