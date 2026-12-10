@@ -442,6 +442,19 @@ async function reportEtapa0812(accountId: string, leadId: string, leadName: stri
           c.convenio = { ...c.convenio, salvar: true, alterarEtapa: true, pedidoEm: agora, por: 'CRM (convênio de volta, sem impeditivos)', dados: { ...fs.convenio } };
         } else c.fluxoSicli = { ...fs, fase: 'pendencias', pendencias: imp, at: agora };
       } else if (fs.fase === 'pronto') c.fluxoSicli = { ...fs, fase: 'fim', sicliNoFim: sicli, impeditivos: ep && !sicli ? [ep.slice(0, 200)] : impeditivosDaValidacao(b.resultado), at: agora };
+      // Fabio 10/12 ("AJUSTA ESSE ERRO. NA TELA COMPLEMENTAR DADOS ESSA OPCAO PRECISA SER COLOCADA"): impeditivo "Informe a Situação Especial N na Complementação de
+      // Dados" → regrava o Complementar com a N (voltando a etapa) → Valores → checklist. Uma vez a cada 20 min por situação (não entra em laço).
+      if (c.passo === 'validacaoProposta' && c.complementar?.dados) {
+        const falta = impeditivosDaValidacao(b.resultado).map((t) => (t.match(/Situa[çc][ãa]o Especial\s*(\d+)\s*na Complementa/i) || [])[1]).filter(Boolean) as string[];
+        const auto = (c.complementar.autoSituacoes || {}) as Record<string, string>;
+        const novas = falta.filter((n) => !auto[n] || Date.now() - Date.parse(auto[n]) > 20 * 60000);
+        if (novas.length) {
+          const sit = Array.from(new Set([...((c.complementar.dados.situacoes || []) as string[]).map(String), ...novas]));
+          c.status = 'FILA'; c.passo = 'complementar'; c.pedidoEm = agora; c.tentativas = 0; delete c.inicio;
+          c.complementar = { ...c.complementar, salvar: true, alterarEtapa: true, depoisValores: true, por: 'CRM (validação pediu a situação especial)', autoSituacoes: { ...auto, ...Object.fromEntries(novas.map((n) => [n, agora])) }, dados: { ...c.complementar.dados, situacoes: sit } };
+          c.autoComplementar = novas;
+        }
+      }
     }
     else if (b.passo === 'checklist' && ok && ['validar', 'reincluir'].includes(String(c.fluxoSicli?.fase))) {
       if (c.fluxoSicli.fase === 'reincluir') c.fluxoSicli = { ...c.fluxoSicli, fase: 'pronto', at: agora };
@@ -503,6 +516,10 @@ async function reportEtapa0812(accountId: string, leadId: string, leadName: stri
   }
   else if (b.passo === 'checklist') { curto = r.salvo ? 'checklist validado — veja o resultado no card' : r.nunca ? 'checklist ainda não validado' : 'checklist lido'; txt = `Checklist de documentos ${r.salvo ? 'VALIDADO' : r.nunca ? 'ainda sem nenhuma validação' : 'lido (já tem validação)'}.${av}${tela?.texto && !r.nunca ? `\n\n${tela.texto.slice(0, 3000)}` : ''}`; }
   else { curto = r.existe ? 'avaliação da operação (PF3) na proposta' : 'ainda sem a avaliação da operação (PF3)'; txt = r.existe ? `Avaliação da Operação (PF3) ${r.recuperada ? 'RECUPERADA do SIRIC' : 'já está na proposta'}.${tela?.texto ? `\n\n${tela.texto.slice(0, 2500)}` : ''}` : 'a proposta ainda não tem a Avaliação da Operação (PF3). Ela é feita no SIRIC; depois o CRM recupera.'; }
+  if (b.passo === 'validacaoProposta' && x.passo === 'complementar' && x.pedidoEm === agora && Array.isArray(x.autoComplementar)) {
+    const fx = `a validação pediu a Situação Especial ${x.autoComplementar.join(', ')} → regravando o Complementar com ela (depois Valores e checklist)`;
+    curto = `${curto} → ${fx}`; txt = `${txt}\n\n🔁 ${fx}`;
+  }
   const fsx = (x.fluxoSicli || {}) as Cf;
   if (['convenio', 'checklist', 'validacaoProposta'].includes(b.passo) && fsx.at === agora) {
     const fx = fsx.fase === 'excluir' ? 'SICLI "CPF não localizado" depois do convênio → excluindo o convênio pra sanear as pendências (regra do Fabio 10/12)'
