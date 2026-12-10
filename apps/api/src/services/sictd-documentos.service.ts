@@ -222,6 +222,8 @@ export function regrasIr(nome: string, pecas: PecaIr[]): { faltas: string[]; ale
   return { faltas: [...new Set(faltas)], alertas };
 }
 
+/** Peças já lidas por arquivo (id + tamanho): a 2ª conferência não depende da IA responder de novo (10/12: o recibo do João Pedro "sumiu" quando a leitura falhou). */
+const irLido = new Map<string, PecaIr[]>();
 /** Lê cada arquivo de IR de um comprador (só as 3 primeiras páginas: tipo, exercício, recibo) e aplica as regras da DIRPF. */
 export async function conferirIr(accountId: string, nome: string, ir: Arq[]): Promise<{ faltas: string[]; alertas: string[] }> {
   const apiKey = process.env.ANTHROPIC_API_KEY;
@@ -229,27 +231,33 @@ export async function conferirIr(accountId: string, nome: string, ir: Arq[]): Pr
   const google = await import('./google.service');
   const { PDFDocument } = await import('pdf-lib');
   const pecas: PecaIr[] = []; const naoLi: string[] = [];
-  await Promise.all(ir.map(async (f) => {
+  for (const f of ir) {
+    const k = `${f.id}:${f.size}`;
+    const ja = irLido.get(k);
+    if (ja) { pecas.push(...ja); continue; }
     let buf = await google.downloadDriveFile(accountId, f.id, f.mimeType);
     if (f.mimeType === 'application/pdf') try { const src = await PDFDocument.load(buf, { ignoreEncryption: true }); if (src.getPageCount() > 3) { const out = await PDFDocument.create(); (await out.copyPages(src, [0, 1, 2])).forEach((pg) => out.addPage(pg)); buf = Buffer.from(await out.save()); } } catch { /* manda inteiro */ }
     const data = buf.toString('base64');
     const bloco = f.mimeType === 'application/pdf' ? { type: 'document', source: { type: 'base64', media_type: 'application/pdf', data } } : { type: 'image', source: { type: 'base64', media_type: f.mimeType, data } };
-    for (let t = 0; t < 2; t++) {
+    let lido = false;
+    for (let t = 0; t < 4 && !lido; t++) {
+      if (t) await new Promise((r) => setTimeout(r, 3000 * t));
       const res = await fetch('https://api.anthropic.com/v1/messages', { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-api-key': apiKey, 'anthropic-version': '2023-06-01' }, body: JSON.stringify({ model: 'claude-sonnet-5', max_tokens: 800, system: SYSTEM_IR, messages: [{ role: 'user', content: [bloco, { type: 'text', text: 'Leia e devolva o JSON.' }] }] }) }).catch(() => null);
       if (!res || !res.ok) continue;
       const j = (await res.json()) as { content: { type: string; text?: string }[] };
       try {
         const o = JSON.parse((j.content?.find((b) => b.type === 'text')?.text || '').match(/\{[\s\S]*\}/)?.[0] || '');
         const dig = (v: unknown) => { const d = String(v ?? '').replace(/\D/g, ''); return d.length >= 6 ? d : null; };
-        for (const p of (o.pecas || []) as any[]) if (p?.documento === 'declaracao' || p?.documento === 'recibo') pecas.push({ arquivo: f.name, documento: p.documento, exercicio: String(p.exercicio || '').replace(/\D/g, '').slice(0, 4), retificadora: p.retificadora === true, recibo: dig(p.recibo), reciboAnterior: dig(p.reciboAnterior) });
-        return;
+        const minhas: PecaIr[] = [];
+        for (const p of (o.pecas || []) as any[]) if (p?.documento === 'declaracao' || p?.documento === 'recibo') minhas.push({ arquivo: f.name, documento: p.documento, exercicio: String(p.exercicio || '').replace(/\D/g, '').slice(0, 4), retificadora: p.retificadora === true, recibo: dig(p.recibo), reciboAnterior: dig(p.reciboAnterior) });
+        pecas.push(...minhas); irLido.set(k, minhas); lido = true;
       } catch { /* tenta de novo */ }
     }
-    naoLi.push(f.name);
-  }));
-  const r = regrasIr(nome, pecas);
-  if (naoLi.length) r.alertas.push(`DIRPF de ${nome}: não li ${naoLi.join(', ')}`);
-  return r;
+    if (!lido) naoLi.push(f.name);
+  }
+  // Arquivo que a IA não conseguiu ler não vira "falta" (ele está na pasta): vira "não consegui ler — peça a conferência de novo".
+  if (naoLi.length) return { faltas: [`não consegui ler a DIRPF de ${nome} (${naoLi.join(', ')}) — peça a conferência de novo`], alertas: [] };
+  return regrasIr(nome, pecas);
 }
 
 /** Texto da nota: por categoria, tipo → arquivos (de quem); depois o que falta. Pura. */
