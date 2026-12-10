@@ -894,10 +894,23 @@ export async function lerVendedores(accountId: string, leadId: string): Promise<
       porPessoa.set(chave, funde(porPessoa.get(chave), comId));
     }
   }
-  const pessoas = Array.from(porPessoa.values());
+  const pessoas = juntarSemCpf(Array.from(porPessoa.values()), funde);
   const fresh = await prisma.lead.findUnique({ where: { id: leadId }, select: { customFields: true } });
   await prisma.lead.update({ where: { id: leadId }, data: { customFields: { ...((fresh?.customFields || {}) as Record<string, unknown>), _fichaVendedor: { at: new Date().toISOString(), pessoas, arquivos: arquivos.map((f) => f.name) } } as any } });
   return pessoas;
+}
+
+/** Documento sem CPF (cartão "SELMA V D S ANDRADE", certidão de casamento) é a MESMA pessoa do RG com CPF quando o nome bate (Fabio 10/12, Windson: a vendedora
+ *  virou 3 vendedoras). Junta no que tem CPF (os dados dele valem primeiro); sem um único CPF que bata, fica como está. Pura. */
+export function juntarSemCpf<T extends Record<string, any>>(pessoas: T[], funde: (a: any, b: any) => any): T[] {
+  const { mesmaPessoa } = require('./received-docs.service') as typeof import('./received-docs.service');
+  const temCpf = (p: T) => String(p.cpf || '').replace(/\D/g, '').length === 11;
+  const out = pessoas.filter(temCpf).map((p) => ({ ...p }));
+  for (const p of pessoas.filter((x) => !temCpf(x))) {
+    const alvo = out.filter((c) => mesmaPessoa(String(p.nome || ''), String(c.nome || '')));
+    if (alvo.length === 1) { const i = out.indexOf(alvo[0]); out[i] = funde(out[i], p); } else out.push({ ...p });
+  }
+  return out;
 }
 
 /** Vendedor sem endereço (nem comprovante de residência nem endereço informado): vale o do IMÓVEL vendido (Fabio 18/11: "o endereço pode sempre colocar o endereço do imóvel
