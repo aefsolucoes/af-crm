@@ -340,6 +340,17 @@ router.post('/:leadId/assinaturas', requirePermission('funnel_manage'), async (r
 // MO30844 (Autorização da Forma de Pagamento) preenchido pelo CRM → pasta FORMULARIOS pro cliente assinar (Fabio 23/11). `conta`: nº do Caixa Aqui quando o
 // card ainda não guardou (fica gravado no card).
 // Local e Data nos formulários que já estão na pasta FORMULARIOS (Fabio 10/12: "falta local e data… precisa colocar") — completa no mesmo arquivo.
+// Formulários assinados que voltaram por fora do CRM (Fabio 10/12): {arquivos:[{nome, base64}]} → confere e salva em FORMULARIOS ASSINADOS.
+router.post('/:leadId/assinados', requirePermission('funnel_manage'), async (req: AuthRequest, res: Response) => {
+  const arquivos = Array.isArray(req.body?.arquivos) ? req.body.arquivos : [];
+  if (!arquivos.length) return res.status(400).json({ error: 'Mande ao menos um PDF' });
+  const { assinadosPelaEquipe } = await import('../services/caixa-assinaturas.service');
+  const u = await prisma.user.findUnique({ where: { id: req.user!.id }, select: { name: true } }).catch(() => null);
+  const r = await assinadosPelaEquipe(req.user!.accountId, req.params.leadId, arquivos, u?.name || 'equipe').catch((e) => e?.message || 'erro');
+  if (typeof r === 'string') return res.status(400).json({ error: r });
+  req.app.get('io')?.to?.(`lead:${req.params.leadId}`).emit('lead_updated', { leadId: req.params.leadId });
+  res.json(r);
+});
 router.post('/:leadId/local-data', requirePermission('funnel_manage'), async (req: AuthRequest, res: Response) => {
   const { completarLocalDataDaPasta } = await import('../services/local-data-caixa');
   const r = await completarLocalDataDaPasta(req.user!.accountId, req.params.leadId).catch((e) => e?.message || 'erro');

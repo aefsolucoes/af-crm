@@ -283,6 +283,65 @@ async function bytesDoAnexo(accountId: string, a: { data: Uint8Array | Buffer | 
 }
 
 /** Poller (credit-auto, 1 min): PDFs que o cliente mandou depois do pedido de assinatura. */
+/** Formulários assinados que voltaram POR FORA do CRM (Fabio 10/12, Windson: a equipe mandou e recebeu os 4 assinados — "coloca na pasta"): a equipe sobe os PDFs,
+ *  o CRM confere igual ao retorno pela conversa (qual formulário, quem precisa assinar, em que página, gov.br) e o que está certo vai pra
+ *  FORMULARIOS/FORMULARIOS ASSINADOS com o nome do formulário + " - ASSINADO" (é por ali que a conferência do SIOPI/SICTD acha). Errado: não salva e diz o quê. */
+export async function assinadosPelaEquipe(accountId: string, leadId: string, arquivos: { nome?: string; base64?: string }[], por: string): Promise<{ salvos: string[]; problemas: string[] } | string> {
+  const l = await prisma.lead.findFirst({ where: { id: leadId, accountId }, select: { name: true, customFields: true } });
+  if (!l) return 'Lead não encontrado';
+  const cf = (l.customFields || {}) as Cf;
+  const link = String(cf.link_pasta_drive || '').trim();
+  if (!link) return 'O card não tem a pasta do Drive';
+  const cc = require('./caixa-cadastro.service') as typeof import('./caixa-cadastro.service');
+  const prod = require('./caixa-produtos.service') as typeof import('./caixa-produtos.service');
+  const ps = (cc.participantesDa(cf) as any[]).filter((p) => so(p.cpf).length === 11);
+  const t = prod.titularDosProdutos(cf, (cf._caixaProdutos || {}).ordem);
+  const titular = 'erro' in t ? null : ps.find((p) => Number(p.ordem) === t.ordem) || { nome: t.nome, cpf: t.cpf };
+  const google = await import('./google.service');
+  const pastaF = await google.createFolder(accountId, 'FORMULARIOS', google.extractFolderId(link));
+  const naPasta = (await google.listFolderContents(accountId, pastaF.id)).filter((f) => !f.isFolder && /pdf/i.test(f.mimeType));
+  const st = (cf._caixaAssinaturas || {}) as Cf;
+  const assinados: Cf = { ...(st.assinados || {}) };
+  const salvos: string[] = [], problemas: string[] = [];
+  let pastaA: { id: string } | null = null;
+  for (const a of arquivos.slice(0, 10)) {
+    const rotulo = String(a.nome || 'arquivo').slice(0, 120);
+    const bytes = Buffer.from(String(a.base64 || ''), 'base64');
+    if (bytes.subarray(0, 4).toString('latin1') !== '%PDF') { problemas.push(`${rotulo}: não é PDF`); continue; }
+    const pags = await paginasDoPdf(bytes).catch(() => [] as string[]);
+    const q = qualFormulario(pags.join(' '));
+    if (!q) { problemas.push(`${rotulo}: não reconheci como formulário da CAIXA`); continue; }
+    const p = q.chave === 'ficha' ? ps.find((x) => so(x.cpf) === q.cpf) : null;
+    if (q.chave === 'ficha' && !p) { problemas.push(`${rotulo}: ficha cadastral de alguém que não é participante do card`); continue; }
+    const chave = q.chave === 'ficha' ? `ficha:${p.ordem}` : q.chave;
+    const precisam: any[] = q.chave === 'mo30844' ? ps : q.chave === 'ficha' ? [p] : titular ? [titular] : [];
+    if (!precisam.length) { problemas.push(`${rotulo}: não sei quem precisa assinar (sem o titular da conta/cartão)`); continue; }
+    const paginas = paginasDeAssinatura(pags);
+    const pagDoc = paginas.length ? paginas : [0];
+    const assin = await assinaturasComPagina(bytes);
+    const probs = conferirAssinaturas(assin, precisam, q.chave === 'mo30844' ? [pagDoc[0]] : q.chave === 'ficha' ? [pagDoc[pagDoc.length - 1]] : pagDoc);
+    if (probs.length) { problemas.push(`${rotulo}: ${!assin.length ? 'SEM a assinatura digital do gov.br' : `faltando ${probs.map((x) => x.texto).join('; ')}`} — não salvei`); continue; }
+    // Nome = o do formulário que está na pasta FORMULARIOS (o mesmo que o envio pelo CRM usa); sem ele, monta pelo tipo.
+    const re = q.chave === 'ficha' ? /^FICHA CADASTRAL CAIXA - / : q.chave === 'conta' ? /^PROPOSTA ABERTURA DE CONTA CAIXA/ : q.chave === 'cartao' ? /^PROPOSTA CARTAO DE CREDITO CAIXA/ : /^MO ?30\.?844/;
+    const orig = naPasta.find((f) => re.test(norm(f.name)) && (q.chave !== 'ficha' || norm(f.name).includes(norm(String(p.nome || '')))) && !/VENDEDOR/.test(norm(f.name)));
+    const quemNome = String((q.chave === 'ficha' ? p : titular || ps[0])?.nome || '').toUpperCase();
+    const base = orig ? orig.name.replace(/\.pdf$/i, '') : `${q.chave === 'ficha' ? 'FICHA CADASTRAL CAIXA' : q.chave === 'conta' ? 'PROPOSTA ABERTURA DE CONTA CAIXA' : q.chave === 'cartao' ? 'PROPOSTA CARTAO DE CREDITO CAIXA' : 'MO30844 AUTORIZACAO FORMA DE PAGAMENTO CAIXA'} - ${quemNome}`;
+    const nome = `${base} - ASSINADO.pdf`;
+    pastaA = pastaA || await google.createFolder(accountId, 'FORMULARIOS ASSINADOS', pastaF.id);
+    await google.arquivarFormulariosAntigos(accountId, pastaA.id, nome).catch(() => 0);
+    const up = await google.uploadFile(accountId, { name: nome, mimeType: 'application/pdf', parentId: pastaA.id, data: bytes });
+    assinados[chave] = { nome, arquivoId: up.id, em: new Date().toISOString(), por: precisam.map((x) => chamar(x.nome)), pelaEquipe: por };
+    salvos.push(nome);
+  }
+  if (salvos.length) {
+    const docs = Array.isArray(st.docs) ? (st.docs as Cf[]) : [];
+    const todos = docs.length ? docs.every((d) => assinados[d.chave]) : false;
+    await salvaEstado(leadId, { ...st, assinados, ...(todos ? { status: 'ASSINADO', assinadoEm: st.assinadoEm || new Date().toISOString() } : st.status ? {} : { status: 'FORA_DO_CRM' }) });
+  }
+  await nota(leadId, `✍️ Formulários da CAIXA assinados que a equipe subiu (${por}):${salvos.length ? `\n${salvos.map((n) => `✅ ${n} — conferido (gov.br, na página certa) e salvo em FORMULARIOS/FORMULARIOS ASSINADOS`).join('\n')}` : ''}${problemas.length ? `\n${problemas.map((x) => `⚠️ ${x}`).join('\n')}` : ''}`);
+  return { salvos, problemas };
+}
+
 export async function processAssinaturasRetorno(accountId: string, io: any): Promise<void> {
   const ids = await prisma.$queryRaw<{ id: string }[]>`
     SELECT id FROM "Lead" WHERE "accountId" = ${accountId} AND archived = false AND "customFields"->'_caixaAssinaturas'->>'status' IN ('ENVIADO', 'PARCIAL') LIMIT 30`;
