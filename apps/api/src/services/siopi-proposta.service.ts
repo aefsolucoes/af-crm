@@ -10,8 +10,10 @@ import type { ItemPlano } from './siopi-documentos.service';
 
 type Cf = Record<string, any>;
 const LEASE_MS = 10 * 60_000;
+/** O passo do SICTD com os documentos sobe um PDF por tipo e salva o dossiê: pode passar de 10 min — não entrega de novo no meio. */
+const leaseDe = (st: Cf) => (st.passo === 'sictdDocs' ? 45 * 60_000 : LEASE_MS);
 /** Etapas de um passo só (08/12): situação (só leitura), dados adicionais do imóvel, checklist e avaliação da operação; 09/12: dados de cada participante. */
-const ETAPAS_SIMPLES = ['situacao', 'dadosAdicionais', 'checklist', 'avaliacao', 'dadosParticipantes', 'financiamentosAtivos', 'pesquisaCadastral', 'pesquisaManual', 'validacaoProposta', 'reservaOrcamentaria', 'convenio', 'encaminhamento', 'sictd'];
+const ETAPAS_SIMPLES = ['situacao', 'dadosAdicionais', 'checklist', 'avaliacao', 'dadosParticipantes', 'financiamentosAtivos', 'pesquisaCadastral', 'pesquisaManual', 'validacaoProposta', 'reservaOrcamentaria', 'convenio', 'encaminhamento', 'sictd', 'sictdDocs'];
 
 async function salvarP(leadId: string, mut: (c: Cf) => void): Promise<Cf> {
   const l = await prisma.lead.findUnique({ where: { id: leadId }, select: { customFields: true } });
@@ -110,7 +112,7 @@ export async function pedirPropostaSiopi(accountId: string, leadId: string, por:
   const cf = (l.customFields || {}) as Cf;
   if (cf._fhChosen?.bank !== 'CAIXA' && !/caixa/i.test(String(cf.instituicao || ''))) return 'O card não está seguindo pela CAIXA';
   const st = cf._siopiProposta || {};
-  if (st.status === 'RODANDO' && st.inicio && Date.now() - Date.parse(st.inicio) < LEASE_MS) return 'A extensão já está com a proposta deste card';
+  if (st.status === 'RODANDO' && st.inicio && Date.now() - Date.parse(st.inicio) < leaseDe(st)) return 'A extensão já está com a proposta deste card';
   const cpfs = cpfsDaProposta(cf);
   if (!cpfs.length) return 'Sem CPF dos participantes (ficha de cadastro/card)';
   await salvarP(leadId, (x) => { x.status = 'FILA'; x.passo = 'abrir'; x.pedidoEm = new Date().toISOString(); x.por = por; x.tentativas = 0; x.cpfs = cpfs.length; delete x.inicio; });
@@ -129,7 +131,7 @@ export async function proximaPropostaSiopi(accountId: string): Promise<any | nul
     const l = await prisma.lead.findUnique({ where: { id }, select: { name: true, customFields: true } });
     const cf = (l?.customFields || {}) as Cf;
     const st = cf._siopiProposta || {};
-    if (st.status === 'RODANDO' && st.inicio && Date.now() - Date.parse(st.inicio) < LEASE_MS) return null; // um por vez
+    if (st.status === 'RODANDO' && st.inicio && Date.now() - Date.parse(st.inicio) < leaseDe(st)) return null; // um por vez
     if (st.status === 'RODANDO' && (st.tentativas || 0) >= 3) {
       await salvarP(id, (x) => { x.status = 'ERRO'; x.fim = new Date().toISOString(); x.erro = 'a extensão largou 3 vezes'; });
       await note(id, '⚠️ SIOPI — proposta: a extensão largou a Nova Proposta 3 vezes. Confira o SIOPI e peça de novo.');
@@ -155,7 +157,7 @@ export async function proximaPropostaSiopi(accountId: string): Promise<any | nul
       if (!st.escolhida) { await salvarP(id, (x) => { x.status = 'ERRO'; x.erro = 'sem a proposta escolhida'; x.fim = new Date().toISOString(); }); continue; }
       const e = st[st.passo] || {};
       await salvarP(id, (x) => { x.status = 'RODANDO'; x.inicio = new Date().toISOString(); x.tentativas = (x.tentativas || 0) + 1; });
-      return { tipo: 'proposta', passo: st.passo, leadId: id, leadName: l!.name, numero: st.escolhida, salvar: e.salvar === true, alterarEtapa: e.alterarEtapa === true, obsEtapa: st.passo === 'convenio' ? 'Ajuste do convênio da proposta' : 'Dados adicionais do imóvel e nova data de assinatura', respostas: e.respostas || [], dados: e.dados || null, ...(st.passo === 'sictd' ? { itens: e.itens || [] } : {}) };
+      return { tipo: 'proposta', passo: st.passo, leadId: id, leadName: l!.name, numero: st.escolhida, salvar: e.salvar === true, alterarEtapa: e.alterarEtapa === true, obsEtapa: st.passo === 'convenio' ? 'Ajuste do convênio da proposta' : 'Dados adicionais do imóvel e nova data de assinatura', respostas: e.respostas || [], dados: e.dados || null, ...(String(st.passo).startsWith('sictd') ? { itens: e.itens || [] } : {}) };
     }
     if (st.passo === 'documentos') {
       const dc = st.documentos || {};
@@ -308,7 +310,7 @@ export async function pedirImovelSiopi(accountId: string, leadId: string, por: s
   const cf = (l.customFields || {}) as Cf;
   const st = (cf._siopiProposta || {}) as Cf;
   if (!st.escolhida) return 'O card ainda não tem a proposta do SIOPI escolhida (rode a consulta da proposta antes)';
-  if (st.status === 'RODANDO' && st.inicio && Date.now() - Date.parse(st.inicio) < LEASE_MS) return 'A extensão já está com a proposta deste card';
+  if (st.status === 'RODANDO' && st.inicio && Date.now() - Date.parse(st.inicio) < leaseDe(st)) return 'A extensão já está com a proposta deste card';
   const cod = String(d.codigo || cf._vistoriaCaixa?.codigoImovel || '').replace(/\D/g, '');
   if (!cod) return 'O card não tem o código do imóvel no SIOPI (a vistoria da CAIXA não foi pedida pelo CRM) — informe o código';
   if (cf._laudoCaixa?.status && cf._laudoCaixa.status !== 'SALVO') return `O laudo da vistoria ainda não está aceito (${cf._laudoCaixa.status}) — sem laudo válido o imóvel não segue`;
@@ -336,7 +338,7 @@ export async function pedirValoresSiopi(accountId: string, leadId: string, por: 
   const cf = (l.customFields || {}) as Cf;
   const st = (cf._siopiProposta || {}) as Cf;
   if (!st.escolhida) return 'O card ainda não tem a proposta do SIOPI escolhida';
-  if (st.status === 'RODANDO' && st.inicio && Date.now() - Date.parse(st.inicio) < LEASE_MS) return 'A extensão já está com a proposta deste card';
+  if (st.status === 'RODANDO' && st.inicio && Date.now() - Date.parse(st.inicio) < leaseDe(st)) return 'A extensão já está com a proposta deste card';
   if (st.imovel?.resultado !== 'IMOVEL_VINCULADO') return 'O imóvel ainda não está vinculado à proposta (etapa Imóvel antes)';
   const num = (v: unknown) => Number(String(v ?? '').replace(/[^\d.]/g, ''));
   const fin = d.financiamento || num(cf.valor_credito);
@@ -362,7 +364,7 @@ export async function pedirParticipantesSiopi(accountId: string, leadId: string,
   const cf = (l.customFields || {}) as Cf;
   const st = (cf._siopiProposta || {}) as Cf;
   if (!st.escolhida) return 'O card ainda não tem a proposta do SIOPI escolhida';
-  if (st.status === 'RODANDO' && st.inicio && Date.now() - Date.parse(st.inicio) < LEASE_MS) return 'A extensão já está com a proposta deste card';
+  if (st.status === 'RODANDO' && st.inicio && Date.now() - Date.parse(st.inicio) < leaseDe(st)) return 'A extensão já está com a proposta deste card';
   const pessoas = pessoasDaProposta(cf, d.ordens);
   if (!pessoas.length) return 'O card não tem os vendedores com CPF (monte a ficha dos vendedores pela pasta VENDEDOR)';
   const cad = (cf._caixaVendedores?.cadastros || {}) as Record<string, any>;
@@ -519,6 +521,13 @@ async function reportEtapa0812(accountId: string, leadId: string, leadName: stri
     curto = r.salvo ? `SICTD: apertei Próximo — ${r.mudou ? `abriu "${r.titulo || 'a tela seguinte'}"` : 'a tela não mudou'}` : 'SICTD: dossiê preenchido e conferido (nada criado)';
     txt = `${curto}: ${Object.entries(f).map(([k, v]) => `${k} ${v}`).join('; ')}.${r.dialogo ? `\nJanela: ${r.dialogo}` : ''}${r.toast ? `\nAviso do SICTD: ${r.toast}` : ''}${av}${tela?.texto ? `\n\n${tela.texto.slice(0, 3500)}` : ''}`;
   }
+  else if (b.passo === 'sictdDocs') {
+    const cli = (r.cliente?.feito || {}) as Record<string, string>;
+    const its = (Array.isArray(r.itens) ? r.itens : []) as any[];
+    const rot: Record<string, string> = { ANEXADO: '✅ anexado', JA_TINHA: '✅ já estava', CONFERIDO: '☑️ tipo existe', ERRO: '❌' };
+    curto = r.salvo ? 'SICTD: DOSSIÊ SALVO — continuar a transmissão em Pendências' : ok ? 'SICTD: Dados do Cliente e documentos conferidos (nada subiu)' : `SICTD: parou — ${b.erro || 'erro'}`;
+    txt = `${curto}.\nDados do Cliente: ${Object.entries(cli).map(([k, v]) => `${k} ${v}`).join('; ') || '—'}${r.cliente?.erro ? ` ⚠️ ${r.cliente.erro}` : ''}\n${its.map((i) => `• ${i.nome}${i.quem ? ` (${i.quem})` : ''}: ${rot[i.resultado] || i.resultado}${i.paginas ? ` (${i.paginas} pág.)` : ''}${i.erro ? ` ${i.erro}` : ''}`).join('\n')}${r.popup ? `\n\nSICTD: ${r.popup}` : ''}${r.toast ? `\nAviso do SICTD: ${r.toast}` : ''}${av}${tela?.texto && !r.salvo ? `\n\n${tela.texto.slice(0, 2000)}` : ''}`;
+  }
   else if (b.passo === 'checklist') { curto = r.salvo ? 'checklist validado — veja o resultado no card' : r.nunca ? 'checklist ainda não validado' : 'checklist lido'; txt = `Checklist de documentos ${r.salvo ? 'VALIDADO' : r.nunca ? 'ainda sem nenhuma validação' : 'lido (já tem validação)'}.${av}${tela?.texto && !r.nunca ? `\n\n${tela.texto.slice(0, 3000)}` : ''}`; }
   else { curto = r.existe ? 'avaliação da operação (PF3) na proposta' : 'ainda sem a avaliação da operação (PF3)'; txt = r.existe ? `Avaliação da Operação (PF3) ${r.recuperada ? 'RECUPERADA do SIRIC' : 'já está na proposta'}.${tela?.texto ? `\n\n${tela.texto.slice(0, 2500)}` : ''}` : 'a proposta ainda não tem a Avaliação da Operação (PF3). Ela é feita no SIRIC; depois o CRM recupera.'; }
   if (b.passo === 'validacaoProposta' && x.passo === 'complementar' && x.pedidoEm === agora && Array.isArray(x.autoComplementar)) {
@@ -536,10 +545,13 @@ async function reportEtapa0812(accountId: string, leadId: string, leadName: stri
     if (fx) { curto = `${curto} → ${fx}`; txt = `${txt}\n\n🔁 ${fx}`; }
   }
   await note(leadId, `🏠 SIOPI — proposta ${x.escolhida || ''} (${b.passo}): ${txt}`);
-  try { (require('./push.service') as typeof import('./push.service')).sendPushToAccount(accountId, { title: `🏠 ${leadName}: proposta no SIOPI`, body: curto.slice(0, 160), leadId }).catch(() => {}); } catch { /* só aviso */ }
+  // SICTD com documentos (Fabio 10/12: "avisar por pop up ao colaborador"): o aviso vai pra quem pediu (o push aparece na tela do CRM e fica em Notificações).
+  const porId = b.passo === 'sictdDocs' ? String((x.sictdDocs || {}).porId || '') : '';
+  const titulo = b.passo === 'sictdDocs' ? `📁 ${leadName}: ${(b.resultado || {}).salvo ? 'dossiê SALVO no SICTD' : ok ? 'SICTD conferido' : 'SICTD parou'}` : `🏠 ${leadName}: proposta no SIOPI`;
+  try { (require('./push.service') as typeof import('./push.service')).sendPushToAccount(accountId, { title: titulo, body: curto.slice(0, 160), leadId }, porId ? [porId] : undefined).catch(() => {}); } catch { /* só aviso */ }
 }
 
-const ocupada = (st: Cf) => (st.status === 'RODANDO' && st.inicio && Date.now() - Date.parse(st.inicio) < LEASE_MS) || (st.status === 'FILA' && Date.now() - Date.parse(st.pedidoEm || '') < LEASE_MS);
+const ocupada = (st: Cf) => (st.status === 'RODANDO' && st.inicio && Date.now() - Date.parse(st.inicio) < leaseDe(st)) || (st.status === 'FILA' && Date.now() - Date.parse(st.pedidoEm || '') < LEASE_MS);
 
 /** Conta CAIXA "agência.operação.conta-dv" (Caixa Aqui). NSGD = operação de 4 dígitos (3701 conta corrente PF); SIDEC = 3 (001). Poupança: 013 / 1288. Pura. */
 export function numeroDaConta(n: string): { agencia: string; operacao: string; conta: string; dv: string; tipo: 'SIDEC' | 'NSGD'; poupanca: boolean } | null {
@@ -646,7 +658,7 @@ export async function dadosDosParticipantes(accountId: string, cf: Cf, st: Cf, f
 }
 
 /** Pede uma etapa de um passo só. Dados adicionais: as duas respostas são da EQUIPE; `novaData` refaz a data da assinatura e os Valores depois. Erro em texto. */
-export async function pedirEtapaSiopi(accountId: string, leadId: string, por: string, passo: string, d: { salvar?: boolean; alterarEtapa?: boolean; pendenciaJudicial?: string; imovelFinanciado?: string; novaData?: boolean; fgts3?: Record<string, string>; convenio?: { codigo?: string; empresa?: string; ler?: string; trocar?: boolean; excluir?: boolean }; via?: string; abrir?: boolean; confirmar?: boolean; destino?: string; motivo?: string; atestos?: boolean; observacao?: string } = {}): Promise<string | null> {
+export async function pedirEtapaSiopi(accountId: string, leadId: string, por: string, passo: string, d: { porId?: string; salvar?: boolean; alterarEtapa?: boolean; pendenciaJudicial?: string; imovelFinanciado?: string; novaData?: boolean; fgts3?: Record<string, string>; convenio?: { codigo?: string; empresa?: string; ler?: string; trocar?: boolean; excluir?: boolean }; via?: string; abrir?: boolean; confirmar?: boolean; destino?: string; motivo?: string; atestos?: boolean; observacao?: string } = {}): Promise<string | null> {
   if (!ETAPAS_SIMPLES.includes(passo)) return 'Etapa desconhecida';
   const l = await prisma.lead.findFirst({ where: { id: leadId, accountId }, select: { customFields: true } });
   if (!l) return 'Lead não encontrado';
@@ -661,7 +673,7 @@ export async function pedirEtapaSiopi(accountId: string, leadId: string, por: st
     if (d.confirmar && (!e.dados.destino || !e.dados.motivo || !e.dados.atestos)) return 'Pra encaminhar: destino, motivo e as duas declarações do CCA (atestos) com o OK do Fabio';
     if (d.confirmar) await note(leadId, `🏠 SIOPI — proposta ${st.escolhida}: ENCAMINHAR pra conformidade pelo link da Validação da Proposta (${por}, com o OK do Fabio).`);
   }
-  if (passo === 'sictd') {
+  if (passo === 'sictd' || passo === 'sictdDocs') {
     // SICTD (Fabio 10/12: "a extensão que irá digitar, já cria a extensão para criar"): depois do SIOPI encaminhado, a Captura de Dossiê no SICTD — convênio
     // 77001-9, "Dossiê CCA - Habitacional" / "Carta de Crédito SBPE", CPF do PROPONENTE da proposta + "Contrato Habitacional e DV" (o N° do Contrato do SIOPI,
     // 13 dígitos). Sem `salvar` a extensão só preenche e confere; com `salvar` aperta Próximo (cria o dossiê) e traz a tela seguinte.
@@ -681,11 +693,17 @@ export async function pedirEtapaSiopi(accountId: string, leadId: string, por: st
     // Dados do Cliente (2º passo do dossiê): agência da proposta, dossiê comercial (conta/cartão assinados), Feirão não, valor da operação, imóvel novo/usado do SIOPI.
     const agencia = String(st.complementar?.dados?.unidadeCobranca?.pv || String(st.escolhida || '').split('.')[1] || '').replace(/\D/g, '');
     const valor = String(st.valores?.calculo?.valorOperacao || st.valores?.calculo?.financiamento || '');
+    const vNum = typeof (st.valores?.calculo?.valorOperacao ?? st.valores?.calculo?.financiamento) === 'number' ? Number(st.valores.calculo.valorOperacao ?? st.valores.calculo.financiamento)
+      : Number(valor.replace(/[^\d,.-]/g, '').replace(/\.(?=\d{3}(\D|$))/g, '').replace(',', '.'));
+    const valorCentavos = Number.isFinite(vNum) && vNum > 0 ? String(Math.round(vNum * 100)) : '';
+    if (passo === 'sictdDocs' && !valorCentavos) return 'Sem o valor da operação da proposta (rode os Valores no SIOPI antes)';
     const novo = /Residencial Novo|Im[óo]vel Novo/i.test(JSON.stringify(st.imovel || {})) ? 'sim' : 'não';
     e.dados = { convenio: '77001-9', processo: 'Dossiê CCA - Habitacional', modalidade: 'Carta de Crédito SBPE', cpf, nome: quem?.nome || prop?.nome || '', contrato,
-      cliente: { agencia, propostaComercial: conf.propostaComercial, feirao: 'Não', valor, imovelNovo: novo } };
+      cliente: { agencia, propostaComercial: conf.propostaComercial, feirao: 'Não', valor, valorCentavos, imovelNovo: novo } };
+    e.porId = d.porId || null;
     e.itens = conf.itens.map((i) => ({ chave: i.chave, categoria: i.categoria, nome: i.nome, quem: i.quem, arquivos: i.arquivos.length }));
-    if (e.salvar) await note(leadId, `🏠 SICTD — proposta ${st.escolhida}: criar o dossiê (Dossiê CCA - Habitacional / Carta de Crédito SBPE, proponente ${String(e.dados.nome).split(' ')[0] || '?'} CPF final ${cpf.slice(-2)}, contrato ${contrato}) — ${por}.`);
+    if (e.salvar && passo === 'sictdDocs') await note(leadId, `🏠 SICTD — proposta ${st.escolhida}: Dados do Cliente + ${e.itens.length} tipos de documento → anexar e SALVAR O DOSSIÊ (Fabio 10/12) — ${por}.`);
+    else if (e.salvar) await note(leadId, `🏠 SICTD — proposta ${st.escolhida}: criar o dossiê (Dossiê CCA - Habitacional / Carta de Crédito SBPE, proponente ${String(e.dados.nome).split(' ')[0] || '?'} CPF final ${cpf.slice(-2)}, contrato ${contrato}) — ${por}.`);
   }
   if (passo === 'dadosAdicionais') {
     const sn = (v: unknown) => v === 'S' || v === 'N';
