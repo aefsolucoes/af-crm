@@ -357,6 +357,14 @@ router.post('/:leadId/produtos/formulario', async (req: AuthRequest, res: Respon
   if (req.body?.qual === 'ficha' && req.body?.pdf) {
     const l = await prisma.lead.findFirst({ where: { id: req.params.leadId, accountId: req.user!.accountId }, select: { customFields: true } });
     const ordem = Number(((l?.customFields || {}) as any)._caixaProdutos?.ordem) || 1;
+    // Sem linha própria do cadastro, a extensão imprime a avaliação de risco da habitação: só vira FICHA CADASTRAL se o PDF for a ficha (texto lido aqui).
+    const { paginasDoPdf } = await import('../services/caixa-assinaturas.service');
+    const txt = (await paginasDoPdf(Buffer.from(String(req.body.pdf), 'base64')).catch(() => [] as string[])).join('\n');
+    if (!/ficha\s+(de\s+)?cadastr|cadastro\s+(de\s+)?(pessoa|cliente)/i.test(txt)) {
+      const resumo = txt.replace(/\d{3}\.?\d{3}\.?\d{3}-?\d{2}/g, '[CPF]').replace(/\s+/g, ' ').slice(0, 400);
+      await prisma.note.create({ data: { leadId: req.params.leadId, type: 'COMMENT', content: `📄 Formulários Enviados: o "imprimir" da linha ${String(req.body?.proposta || '')} não trouxe a ficha cadastral — não salvei. Começo do PDF (${txt.length} caracteres): ${resumo || '(sem texto — imagem)'}` } }).catch(() => {});
+      return res.status(400).json({ error: 'o PDF não é a ficha cadastral' });
+    }
     const e = await salvarFormularioCaixa(req.user!.accountId, req.params.leadId, ordem, String(req.body.pdf)).catch((x) => x?.message || 'erro');
     if (e) return res.status(400).json({ error: e });
     return res.json({ ok: true });
