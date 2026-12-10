@@ -2,6 +2,7 @@
 import { Message, Note, NoteType } from '@/types';
 import { formatDateTime, CHANNEL_LABELS, CHANNEL_COLORS } from '@/lib/utils';
 import { MessageSquare, ArrowRightLeft, Pencil, Archive, User } from 'lucide-react';
+import { TextoComCpf } from '@/components/ui/texto-com-cpf';
 
 interface LeadTimelineProps {
   messages: Message[];
@@ -84,7 +85,7 @@ export function LeadTimeline({ messages, notes }: LeadTimelineProps) {
                 className="flex-1 px-3 py-2 rounded-lg border text-xs"
                 style={{ backgroundColor: style.bg, borderColor: style.color + '44' }}
               >
-                <p className="text-slate-700 leading-snug">{n.content}</p>
+                <p className="text-slate-700 leading-snug whitespace-pre-wrap"><TextoComCpf texto={n.content} /></p>
                 <div className="flex items-center gap-2 mt-1">
                   {n.user && (
                     <span className="flex items-center gap-1 text-[10px] text-slate-400">

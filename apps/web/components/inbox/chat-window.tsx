@@ -9,6 +9,7 @@ import { Send, Paperclip, Check, CheckCheck, Sparkles, Loader2, FileText, Clock,
 import api from '@/lib/api';
 import { startSendLocation } from '@/lib/send-location';
 import { toast } from '@/components/ui/toast';
+import { TextoComCpf } from '@/components/ui/texto-com-cpf';
 import { Modal } from '@/components/ui/modal';
 import { getSocket } from '@/lib/socket';
 import { Avatar } from '@/components/ui/avatar';
@@ -1929,7 +1930,7 @@ export function ChatWindow({ leadId, leadName, greetingName, speakerLabel, messa
                           {style.icon} {note.user.name}
                         </p>
                       )}
-                      <p className={cn('text-sm leading-relaxed whitespace-pre-wrap break-words [overflow-wrap:anywhere]', style.text)}>{note.content}</p>
+                      <p className={cn('text-sm leading-relaxed whitespace-pre-wrap break-words [overflow-wrap:anywhere]', style.text)}><TextoComCpf texto={note.content} /></p>
                       <span className="text-xs opacity-50 mt-0.5 block text-right">{time}</span>
                     </div>
                   </div>
