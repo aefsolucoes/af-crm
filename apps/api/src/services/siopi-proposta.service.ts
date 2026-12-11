@@ -724,8 +724,10 @@ export async function pedirEtapaSiopi(accountId: string, leadId: string, por: st
     const cf = (l.customFields || {}) as Cf;
     const cpf = cpfsDaProposta(cf)[0] || '';
     if (cpf.replace(/\D/g, '').length !== 11) return 'Sem o CPF do proponente';
-    e.dados = { cpf: cpf.replace(/\D/g, ''), sicaq: String(cf.num_proposta || '').replace(/\D/g, '') };
-    await note(leadId, `🏠 SIOPI — proposta ${st.escolhida}: Atualizar Avaliação de Risco do proponente na fila (${por}, ${e.salvar ? 'ATUALIZAR' : 'só abrir e mapear'})${e.dados.sicaq ? ` — a avaliação válida no card é a ${e.dados.sicaq}` : ''}.`);
+    // `abrir` (11/12, Windson): abre a janela da avaliação só pra LER os valores da PF2 e fecha, sem atualizar.
+    e.dados = { cpf: cpf.replace(/\D/g, ''), sicaq: String(cf.num_proposta || '').replace(/\D/g, ''), ...(d.abrir === true ? { ler: true } : {}) };
+    if (d.abrir === true) e.salvar = false;
+    await note(leadId, `🏠 SIOPI — proposta ${st.escolhida}: Atualizar Avaliação de Risco do proponente na fila (${por}, ${d.abrir === true ? 'só LER os valores da PF2' : e.salvar ? 'ATUALIZAR' : 'só abrir e mapear'})${e.dados.sicaq ? ` — a avaliação válida no card é a ${e.dados.sicaq}` : ''}.`);
   }
   // "Atualizar Cadastro" do proponente no SIOPI (Fabio 11/12, Windson: o PIS entrou no cadastro do Caixa Aqui → "ATUALIZA O CADASTRO NO SIOPI"): traz o SICLI de novo.
   if (passo === 'atualizarCadastro') {
