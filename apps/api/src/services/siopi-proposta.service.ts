@@ -13,7 +13,7 @@ const LEASE_MS = 10 * 60_000;
 /** O passo do SICTD com os documentos sobe um PDF por tipo e salva o dossiê: pode passar de 10 min — não entrega de novo no meio. */
 const leaseDe = (st: Cf) => (st.passo === 'sictdDocs' ? 45 * 60_000 : LEASE_MS);
 /** Etapas de um passo só (08/12): situação (só leitura), dados adicionais do imóvel, checklist e avaliação da operação; 09/12: dados de cada participante. */
-const ETAPAS_SIMPLES = ['situacao', 'dadosAdicionais', 'checklist', 'avaliacao', 'dadosParticipantes', 'financiamentosAtivos', 'pesquisaCadastral', 'pesquisaManual', 'validacaoProposta', 'reservaOrcamentaria', 'convenio', 'encaminhamento', 'sictd', 'sictdDocs', 'atualizarAvaliacao'];
+const ETAPAS_SIMPLES = ['situacao', 'dadosAdicionais', 'checklist', 'avaliacao', 'dadosParticipantes', 'financiamentosAtivos', 'pesquisaCadastral', 'pesquisaManual', 'validacaoProposta', 'reservaOrcamentaria', 'convenio', 'encaminhamento', 'sictd', 'sictdDocs', 'atualizarAvaliacao', 'atualizarCadastro'];
 
 async function salvarP(leadId: string, mut: (c: Cf) => void): Promise<Cf> {
   const l = await prisma.lead.findUnique({ where: { id: leadId }, select: { customFields: true } });
@@ -726,6 +726,14 @@ export async function pedirEtapaSiopi(accountId: string, leadId: string, por: st
     if (cpf.replace(/\D/g, '').length !== 11) return 'Sem o CPF do proponente';
     e.dados = { cpf: cpf.replace(/\D/g, ''), sicaq: String(cf.num_proposta || '').replace(/\D/g, '') };
     await note(leadId, `🏠 SIOPI — proposta ${st.escolhida}: Atualizar Avaliação de Risco do proponente na fila (${por}, ${e.salvar ? 'ATUALIZAR' : 'só abrir e mapear'})${e.dados.sicaq ? ` — a avaliação válida no card é a ${e.dados.sicaq}` : ''}.`);
+  }
+  // "Atualizar Cadastro" do proponente no SIOPI (Fabio 11/12, Windson: o PIS entrou no cadastro do Caixa Aqui → "ATUALIZA O CADASTRO NO SIOPI"): traz o SICLI de novo.
+  if (passo === 'atualizarCadastro') {
+    const cf = (l.customFields || {}) as Cf;
+    const cpf = (cpfsDaProposta(cf)[0] || '').replace(/\D/g, '');
+    if (cpf.length !== 11) return 'Sem o CPF do proponente';
+    e.dados = { cpf };
+    await note(leadId, `🏠 SIOPI — proposta ${st.escolhida}: Atualizar Cadastro (SICLI) do proponente na fila (${por}, ${e.salvar ? 'ATUALIZAR' : 'só abrir e mapear'}).`);
   }
   if (passo === 'dadosAdicionais') {
     const sn = (v: unknown) => v === 'S' || v === 'N';
