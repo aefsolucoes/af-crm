@@ -895,6 +895,8 @@ export async function lerVendedores(accountId: string, leadId: string): Promise<
     }
   }
   const pessoas = juntarSemCpf(Array.from(porPessoa.values()), funde);
+  // Vendedor com a certidão de NASCIMENTO dele sem averbação = SOLTEIRO(A), como nos compradores (Marcos 11/12: Ramon ficou "falta estado civil" com a certidão na pasta).
+  estadoCivilPelaCertidaoDeNascimento(pessoas, lidosV.filter((x) => x.leitura).map((x) => ({ arquivo: x.f.name, leitura: x.leitura })));
   const fresh = await prisma.lead.findUnique({ where: { id: leadId }, select: { customFields: true } });
   await prisma.lead.update({ where: { id: leadId }, data: { customFields: { ...((fresh?.customFields || {}) as Record<string, unknown>), _fichaVendedor: { at: new Date().toISOString(), pessoas, arquivos: arquivos.map((f) => f.name) } } as any } });
   return pessoas;
