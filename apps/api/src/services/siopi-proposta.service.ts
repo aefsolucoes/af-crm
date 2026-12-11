@@ -412,6 +412,12 @@ async function reportEtapa0812(accountId: string, leadId: string, leadName: stri
     if (b.passo === 'documentos') {
       const rs = (Array.isArray(b.itens) ? b.itens : []) as any[];
       c.documentos = { ...(c.documentos || {}), resultado: etapa, at: agora, plano: ((c.documentos?.plano || []) as ItemPlano[]).map((i) => { const r = rs.find((y) => y?.chave === i.chave); return r ? { ...i, resultado: String(r.resultado), erro: r.erro ? String(r.erro).slice(0, 300) : null } : i; }) };
+      // Dossiê Digital incluído na proposta (Fabio 11/12, Windson: "precisa criar o dossiê para incluir no checklist do SIOPI"; "finalizar = encaminhar para conformidade")
+      // → revalida o checklist e, depois, a Validação da Proposta. O encaminhamento em si continua só com o OK do Fabio.
+      if (etapa === 'DOCUMENTOS_SALVOS' && c.documentos.dossie) {
+        c.status = 'FILA'; c.passo = 'checklist'; c.pedidoEm = agora; c.tentativas = 0; delete c.inicio;
+        c.checklist = { ...(c.checklist || {}), salvar: true, pedidoEm: agora, por: 'CRM (Dossiê Digital incluído)', depoisDossie: true };
+      }
       return;
     }
     const e = c[b.passo] || {};
@@ -473,6 +479,11 @@ async function reportEtapa0812(accountId: string, leadId: string, leadName: stri
       if (c.fluxoSicli.fase === 'reincluir') c.fluxoSicli = { ...c.fluxoSicli, fase: 'pronto', at: agora };
       c.status = 'FILA'; c.passo = 'validacaoProposta'; c.pedidoEm = agora; c.tentativas = 0; delete c.inicio;
       c.validacaoProposta = { ...(c.validacaoProposta || {}), salvar: true, pedidoEm: agora, por: 'CRM (fluxo do convênio × SICLI)' };
+    }
+    else if (b.passo === 'checklist' && ok && e.depoisDossie) {
+      delete c.checklist.depoisDossie;
+      c.status = 'FILA'; c.passo = 'validacaoProposta'; c.pedidoEm = agora; c.tentativas = 0; delete c.inicio;
+      c.validacaoProposta = { ...(c.validacaoProposta || {}), salvar: true, pedidoEm: agora, por: 'CRM (Dossiê Digital incluído → validação antes da conformidade)' };
     }
   });
   const r = b.resultado || {}; const av = ((b.avisos || []) as string[]).length ? `\nAvisos do SIOPI: ${(b.avisos as string[]).join(' | ')}` : '';
@@ -555,7 +566,15 @@ async function reportEtapa0812(accountId: string, leadId: string, leadName: stri
       : fsx.fase === 'fim' ? (((fsx.impeditivos || []) as string[]).length ? `convênio de volta; ainda impeditivo: ${(fsx.impeditivos as string[]).join(' | ')}` : `convênio de volta${fsx.sicliNoFim ? '; o SICLI voltou a acusar (não impede)' : ''} — pronta pra encaminhar à conformidade`) : '';
     if (fx) { curto = `${curto} → ${fx}`; txt = `${txt}\n\n🔁 ${fx}`; }
   }
+  if (b.passo === 'checklist' && ok && x.passo === 'validacaoProposta' && x.pedidoEm === agora) txt = `${txt}\n\n🔁 Dossiê Digital incluído → Validação da Proposta (depois: encaminhar à conformidade, só com o OK do Fabio).`;
+  if (b.passo === 'validacaoProposta' && ok) txt = `${txt}\n\nPróximo: encaminhar à conformidade (\"finalizar o SIOPI\", Fabio 11/12) — só com o OK do Fabio.`;
   await note(leadId, `🏠 SIOPI — proposta ${x.escolhida || ''} (${b.passo}): ${txt}`);
+  // Checklist PENDENTE pelo "DOSSIE DIGITAL HABITACIONAL – Inexistente" (Fabio 11/12): falta CRIAR o Dossiê Digital. O CRM monta o PDF na pasta principal e confere na tela;
+  // gravar na proposta pede a autenticidade da equipe (ORIGINAL ou MO30595).
+  if (b.passo === 'checklist' && ok && (b.resultado || {}).salvo && /PENDENTE\s*-\s*Inexistente[^\n]{0,60}DOSSIE DIGITAL HABITACIONAL/i.test(String(tela?.texto || '')) && x.status !== 'FILA'
+    && !['DOCUMENTOS_SALVOS', 'DOCUMENTOS_CONFERIDOS'].includes(String(x.documentos?.resultado))) {
+    pedirDocumentosSiopi(accountId, leadId, 'CRM (o checklist pede o Dossiê Digital)', {}).then((er) => (er ? note(leadId, `🏠 SIOPI — o checklist pede o Dossiê Digital, mas não montei: ${er}`) : undefined)).catch(() => {});
+  }
   // SICTD com documentos (Fabio 10/12: "avisar por pop up ao colaborador"): o aviso vai pra quem pediu (o push aparece na tela do CRM e fica em Notificações).
   const porId = b.passo === 'sictdDocs' ? String((x.sictdDocs || {}).porId || '') : '';
   const titulo = b.passo === 'sictdDocs' ? `📁 ${leadName}: ${(b.resultado || {}).salvo ? 'dossiê SALVO no SICTD' : ok ? 'SICTD conferido' : 'SICTD parou'}` : `🏠 ${leadName}: proposta no SIOPI`;
