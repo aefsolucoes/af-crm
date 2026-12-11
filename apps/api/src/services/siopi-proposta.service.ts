@@ -13,7 +13,7 @@ const LEASE_MS = 10 * 60_000;
 /** O passo do SICTD com os documentos sobe um PDF por tipo e salva o dossiê: pode passar de 10 min — não entrega de novo no meio. */
 const leaseDe = (st: Cf) => (st.passo === 'sictdDocs' ? 45 * 60_000 : LEASE_MS);
 /** Etapas de um passo só (08/12): situação (só leitura), dados adicionais do imóvel, checklist e avaliação da operação; 09/12: dados de cada participante. */
-const ETAPAS_SIMPLES = ['situacao', 'dadosAdicionais', 'checklist', 'avaliacao', 'dadosParticipantes', 'financiamentosAtivos', 'pesquisaCadastral', 'pesquisaManual', 'validacaoProposta', 'reservaOrcamentaria', 'convenio', 'encaminhamento', 'sictd', 'sictdDocs', 'atualizarAvaliacao', 'atualizarCadastro'];
+const ETAPAS_SIMPLES = ['situacao', 'dadosAdicionais', 'checklist', 'avaliacao', 'dadosParticipantes', 'financiamentosAtivos', 'pesquisaCadastral', 'pesquisaManual', 'validacaoProposta', 'reservaOrcamentaria', 'convenio', 'encaminhamento', 'sictd', 'sictdDocs', 'atualizarAvaliacao', 'atualizarCadastro', 'subsidios'];
 
 async function salvarP(leadId: string, mut: (c: Cf) => void): Promise<Cf> {
   const l = await prisma.lead.findUnique({ where: { id: leadId }, select: { customFields: true } });
