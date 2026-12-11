@@ -13,7 +13,7 @@ const LEASE_MS = 10 * 60_000;
 /** O passo do SICTD com os documentos sobe um PDF por tipo e salva o dossiê: pode passar de 10 min — não entrega de novo no meio. */
 const leaseDe = (st: Cf) => (st.passo === 'sictdDocs' ? 45 * 60_000 : LEASE_MS);
 /** Etapas de um passo só (08/12): situação (só leitura), dados adicionais do imóvel, checklist e avaliação da operação; 09/12: dados de cada participante. */
-const ETAPAS_SIMPLES = ['situacao', 'dadosAdicionais', 'checklist', 'avaliacao', 'dadosParticipantes', 'financiamentosAtivos', 'pesquisaCadastral', 'pesquisaManual', 'validacaoProposta', 'reservaOrcamentaria', 'convenio', 'encaminhamento', 'sictd', 'sictdDocs'];
+const ETAPAS_SIMPLES = ['situacao', 'dadosAdicionais', 'checklist', 'avaliacao', 'dadosParticipantes', 'financiamentosAtivos', 'pesquisaCadastral', 'pesquisaManual', 'validacaoProposta', 'reservaOrcamentaria', 'convenio', 'encaminhamento', 'sictd', 'sictdDocs', 'atualizarAvaliacao'];
 
 async function salvarP(leadId: string, mut: (c: Cf) => void): Promise<Cf> {
   const l = await prisma.lead.findUnique({ where: { id: leadId }, select: { customFields: true } });
@@ -707,6 +707,15 @@ export async function pedirEtapaSiopi(accountId: string, leadId: string, por: st
     e.itens = conf.itens.map((i) => ({ chave: i.chave, categoria: i.categoria, nome: i.nome, quem: i.quem, arquivos: i.arquivos.length }));
     if (e.salvar && passo === 'sictdDocs') await note(leadId, `🏠 SICTD — proposta ${st.escolhida}: Dados do Cliente + ${e.itens.length} tipos de documento → anexar e SALVAR O DOSSIÊ (Fabio 10/12) — ${por}.`);
     else if (e.salvar) await note(leadId, `🏠 SICTD — proposta ${st.escolhida}: criar o dossiê (Dossiê CCA - Habitacional / Carta de Crédito SBPE, proponente ${String(e.dados.nome).split(' ')[0] || '?'} CPF final ${cpf.slice(-2)}, contrato ${contrato}) — ${por}.`);
+  }
+  // "Atualizar Avaliação de Risco" no participante (Fabio 11/12, Marcos: "pode usar a existente, só atualiza a avaliação de risco nessa proposta lá em participante"):
+  // a proposta do SIOPI ficou presa à avaliação de 12/11 (cancelada) e a válida é a de 24/11. Sem `salvar` só abre o detalhe do proponente e mapeia; com `salvar` clica.
+  if (passo === 'atualizarAvaliacao') {
+    const cf = (l.customFields || {}) as Cf;
+    const cpf = cpfsDaProposta(cf)[0] || '';
+    if (cpf.replace(/\D/g, '').length !== 11) return 'Sem o CPF do proponente';
+    e.dados = { cpf: cpf.replace(/\D/g, ''), sicaq: String(cf.num_proposta || '').replace(/\D/g, '') };
+    await note(leadId, `🏠 SIOPI — proposta ${st.escolhida}: Atualizar Avaliação de Risco do proponente na fila (${por}, ${e.salvar ? 'ATUALIZAR' : 'só abrir e mapear'})${e.dados.sicaq ? ` — a avaliação válida no card é a ${e.dados.sicaq}` : ''}.`);
   }
   if (passo === 'dadosAdicionais') {
     const sn = (v: unknown) => v === 'S' || v === 'N';
