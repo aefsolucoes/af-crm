@@ -144,6 +144,7 @@ export async function gravarConsultaResultado(accountId: string, leadId: string,
   const foraDoCrm = ((l.customFields || {}) as Cf)._caixaResultado?.foraDoCrm === true;
   await salvar(leadId, (x) => { x.status = r.status; x.fim = new Date().toISOString(); x.ultimaTela = String(r.texto || '').slice(0, 3000); delete x.processando; if (propagada !== null) x.propagada = propagada; });
   await prisma.note.create({ data: { leadId, type: 'COMMENT', content: `🏦 Resultado da Avaliação de Risco CAIXA (Formulários Enviados): ${r.status}${foraDoCrm ? '\n(avaliação rodada direto no Caixa Aqui, fora do CRM: só registrei aqui — o cliente NÃO foi avisado e nada foi refeito sozinho)' : ''}\n\n${String(r.texto || '').slice(0, 3500)}` } }).catch(() => {});
+  await propostaValidaNoCard(leadId, r).catch((e) => console.error('[CAIXA proposta válida → card]', e?.message));
   if (foraDoCrm) {
     const { userId } = (await prisma.lead.findUnique({ where: { id: leadId }, select: { userId: true } })) || {};
     sendPushToAccount(accountId, { title: `🏦 ${l.name}: resultado da avaliação CAIXA`, body: r.status.slice(0, 120), leadId }, userId ? [userId] : undefined).catch(() => {});
@@ -184,6 +185,25 @@ export async function gravarConsultaResultado(accountId: string, leadId: string,
     return;
   }
   sendPushToAccount(accountId, { title: `🏦 ${l.name}: resultado da avaliação CAIXA`, body: r.status.slice(0, 120), leadId }).catch(() => {});
+}
+
+/** Nº da proposta APROVADA lida em Formulários Enviados → card (Fabio 11/12, Marcos: "era só pedir ao CRM para consultar a proposta válida" + "adiciona essa
+ *  função"). O card seguia com a de 12/11 (cancelada) e a válida era a de 24/11, rodada à mão. Só com o card seguindo pela CAIXA; cancelada/erro/não aprovada não troca. */
+export function propostaValidaDaConsulta(r: { status: string; texto: string }): string {
+  if (!APROVADA_RE.test(r.status) || /n[aã]o aprovad|cancelad|condicionad/i.test(r.status)) return '';
+  return propostaDa(String(r.texto || ''));
+}
+async function propostaValidaNoCard(leadId: string, r: { status: string; texto: string }): Promise<void> {
+  const proposta = propostaValidaDaConsulta(r);
+  if (!proposta) return;
+  const l = await prisma.lead.findUnique({ where: { id: leadId }, select: { customFields: true } });
+  const cf = (l?.customFields || {}) as Cf;
+  if (cf._fhChosen?.bank !== 'CAIXA' && !/caixa/i.test(String(cf.instituicao || ''))) return;
+  const antes = String(cf.num_proposta || '').replace(/\D/g, '');
+  if (antes === proposta) return;
+  const fh = cf._fhChosen?.bank === 'CAIXA' ? { ...cf._fhChosen, proposta } : null;
+  await prisma.$executeRaw`UPDATE "Lead" SET "customFields" = COALESCE("customFields", '{}'::jsonb) || ${JSON.stringify({ num_proposta: proposta, ...(fh ? { _fhChosen: fh } : {}) })}::jsonb, "updatedAt" = NOW() WHERE id = ${leadId}`;
+  await prisma.note.create({ data: { leadId, type: 'COMMENT', content: `🏦 Nº da proposta CAIXA no card: ${proposta} (a avaliação aprovada em Formulários Enviados)${antes ? ` — antes ${antes}` : ''}.` } });
 }
 
 // ─── "Avaliação Condicionada" (Fabio 03/11) ───
