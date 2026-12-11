@@ -913,6 +913,17 @@ export function juntarSemCpf<T extends Record<string, any>>(pessoas: T[], funde:
   return out;
 }
 
+/** Endereço do imóvel pela vistoria da CAIXA (`_vistoriaCaixa.dados.imovel`: CEP, logradouro, número, bloco, bairro, município; apartamento pela descrição da matrícula). Pura. */
+export function enderecoDaVistoria(cf: Record<string, any>): { cep: string; logradouro: string; numero: string | null; complemento: string | null; bairro: string | null; cidade: string | null; uf: string | null } | null {
+  const im = cf?._vistoriaCaixa?.dados?.imovel || {};
+  const cep = String(im.cep || '').replace(/\D/g, '');
+  const logradouro = String(im.logradouro || '').trim();
+  if (cep.length !== 8 || !logradouro) return null;
+  const ap = /\b(?:APARTAMENTO|APTO?\.?|UNIDADE|SALA|CASA)\s*(?:N[º°o.]*\s*)?(\d+[A-Z]?)/i.exec(String(im.descricao || ''))?.[1];
+  const complemento = [im.bloco ? `BL ${String(im.bloco).trim()}` : '', ap ? `AP ${ap}` : ''].filter(Boolean).join(' ') || null;
+  return { cep, logradouro, numero: String(im.numero || '').trim() || null, complemento, bairro: String(im.bairro || '').trim() || null, cidade: String(im.municipio || '').trim() || null, uf: String(im.uf || '').trim().toUpperCase() || null };
+}
+
 /** Vendedor sem endereço (nem comprovante de residência nem endereço informado): vale o do IMÓVEL vendido (Fabio 18/11: "o endereço pode sempre colocar o endereço do imóvel
  *  que está sendo vendido, a não ser que tenham encaminhado o comprovante de residência"; "só iremos pegar telefone, e-mail e endereço"). `imovel` = endereço já montado por quem chama; sem ele, o do card/proposta (`enderecoDoImovel`). */
 export async function vendedoresComEndereco<T extends Record<string, any>>(leadId: string, cf: Record<string, any>, pessoas: T[],
@@ -925,6 +936,8 @@ export async function vendedoresComEndereco<T extends Record<string, any>>(leadI
     const im = await enderecoDoImovel(leadId, cf).catch(() => null);
     if (im) end = { cep: im.endereco.cep, logradouro: `${im.endereco.tipoLogradouro || ''} ${im.endereco.logradouro || ''}`.trim(), numero: im.endereco.numero, complemento: im.endereco.complemento || null, bairro: im.endereco.bairro || null, cidade: im.cidade, uf: im.uf };
   }
+  // Endereço de quadra/bloco do DF não vira "Rua, número" (Windson 10/12: CSG 3, lote 7, bloco D, apto 719) → o imóvel da vistoria da CAIXA, que já vem separado.
+  if (!end) end = enderecoDaVistoria(cf);
   if (!end) return pessoas;
   return pessoas.map((p) => (semEnd(p) ? { ...p, endereco: { ...end, doImovel: true } } : p));
 }

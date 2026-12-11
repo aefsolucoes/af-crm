@@ -35,8 +35,16 @@ export function vendedoresDaFicha(cf: Cf): any[] {
   const inf = (v.informado || {}) as Record<string, { telefone?: string; email?: string }>;
   return (Array.isArray(v.pessoas) ? v.pessoas : []).map((p: any) => {
     const i = inf[p.ordem] || {};
-    return { ...p, telefone: dig(i.telefone) || dig(p.telefone), email: String(i.email || p.email || '').trim().toLowerCase() };
+    // Sem telefone do vendedor (Fabio 10/12, Windson: "o telefone pode colocar o mesmo do comprador") → o do comprador, guardado na ficha.
+    const tel = dig(i.telefone) || dig(p.telefone);
+    return { ...p, telefone: tel || dig(v.telefoneComprador), ...(tel ? {} : dig(v.telefoneComprador) ? { telefoneDoComprador: true } : {}), email: String(i.email || p.email || '').trim().toLowerCase() };
   });
+}
+
+/** Celular do 1º comprador (o do cadastro CAIXA dele, `telefone_1`), só com DDD + 9 dígitos. Pura. */
+export function celularDoComprador(cf: Cf): string | null {
+  const t = dig(cf.telefone_1).replace(/^55(?=\d{11}$)/, '');
+  return t.length === 11 ? t : null;
 }
 
 /** O que falta pro cadastro do vendedor no Caixa Aqui (sem renda). Pura. */
@@ -96,12 +104,13 @@ export async function montarFichaVendedores(accountId: string, leadId: string, p
     const o = pessoas.find((x: any) => x.ordem !== p.ordem && pn(x.nome) === pn(p.conjuge.nome) && x.cpf.length === 11);
     return o ? { ...p, conjuge: { ...p.conjuge, cpf: o.cpf } } : p;
   });
-  const v = await salvarV(leadId, (x) => { x.at = new Date().toISOString(); x.por = por; x.pessoas = pessoas; x.cadastros = x.cadastros || {}; x.informado = x.informado || {}; });
+  const telComprador = celularDoComprador(cf);
+  const v = await salvarV(leadId, (x) => { x.at = new Date().toISOString(); x.por = por; x.pessoas = pessoas; x.cadastros = x.cadastros || {}; x.informado = x.informado || {}; if (telComprador) x.telefoneComprador = telComprador; });
   const comInf = vendedoresDaFicha({ _caixaVendedores: v });
   const linhas = comInf.map((p: any) => {
     const f = faltaVendedor(p);
     const e = p.endereco || {};
-    return `👤 Vendedor ${p.ordem - ORDEM_VENDEDOR + 1}: ${p.nome || '—'} — CPF ${mascaraCpf(p.cpf)}\n• Identidade: ${p.identidade ? `${p.identidade.tipo || ''} ${p.identidade.numero || ''} ${p.identidade.orgao || ''}/${p.identidade.uf || ''}`.replace(/\s+/g, ' ').trim() : '—'} · nascimento ${p.nascimento || '—'} · mãe ${p.mae || '—'}\n• Estado civil: ${p.estadoCivil || '—'}${p.regimeBens ? ` (${p.regimeBens})` : ''}${p.conjuge?.nome ? ` · cônjuge ${p.conjuge.nome}` : ''}\n• Endereço${p.enderecoDoImovel ? ' (o do imóvel — sem comprovante nem endereço informado)' : ''}: ${[e.logradouro, e.numero, e.complemento, e.bairro, e.cidade && `${e.cidade}/${e.uf || ''}`, e.cep].filter(Boolean).join(', ') || '—'}\n• Telefone: ${p.telefone || '—'} · e-mail: ${p.email || '—'} · renda: SEM RENDA\n${f.length ? `⚠️ Falta pro cadastro: ${f.join(', ')}` : '✅ Pronto pro cadastro no Caixa Aqui'}`;
+    return `👤 Vendedor ${p.ordem - ORDEM_VENDEDOR + 1}: ${p.nome || '—'} — CPF ${mascaraCpf(p.cpf)}\n• Identidade: ${p.identidade ? `${p.identidade.tipo || ''} ${p.identidade.numero || ''} ${p.identidade.orgao || ''}/${p.identidade.uf || ''}`.replace(/\s+/g, ' ').trim() : '—'} · nascimento ${p.nascimento || '—'} · mãe ${p.mae || '—'}\n• Estado civil: ${p.estadoCivil || '—'}${p.regimeBens ? ` (${p.regimeBens})` : ''}${p.conjuge?.nome ? ` · cônjuge ${p.conjuge.nome}` : ''}\n• Endereço${p.enderecoDoImovel ? ' (o do imóvel — sem comprovante nem endereço informado)' : ''}: ${[e.logradouro, e.numero, e.complemento, e.bairro, e.cidade && `${e.cidade}/${e.uf || ''}`, e.cep].filter(Boolean).join(', ') || '—'}\n• Telefone${p.telefoneDoComprador ? ' (o do comprador)' : ''}: ${p.telefone || '—'} · e-mail: ${p.email || '—'} · renda: SEM RENDA\n${f.length ? `⚠️ Falta pro cadastro: ${f.join(', ')}` : '✅ Pronto pro cadastro no Caixa Aqui'}`;
   });
   await note(leadId, `📋 FICHA DE CADASTRO — VENDEDORES (CAIXA)\nPra cadastrar os vendedores no Caixa Aqui (sem renda) e eles aparecerem no SIOPI na contratação (Fabio 18/11). Lida da pasta VENDEDOR do Drive.\n\n${linhas.join('\n\n')}`);
   logActivity({ accountId, userId: null, userName: por, action: 'lead_edited', leadId, leadName: l.name, summary: 'gravou a ficha de cadastro dos vendedores (CAIXA)' } as any);
