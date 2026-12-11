@@ -107,7 +107,7 @@ export function pessoasDaProposta(cf: Cf, ordens?: number[]): { ordem: number; c
 
 /** A equipe pede a proposta no SIOPI (passo "abrir"). `nova` = Nova Proposta mesmo com outra já no SIOPI (Fabio 11/12: "sempre que mudar o indexador ou sistema de
  *  amortização, precisa criar uma nova" — a proposta fica presa à amortização/indexador da avaliação com que nasceu). Erro em texto. */
-export async function pedirPropostaSiopi(accountId: string, leadId: string, por: string, userId: string | null = null, nova = false): Promise<string | null> {
+export async function pedirPropostaSiopi(accountId: string, leadId: string, por: string, userId: string | null = null, nova = false, criar = false, item = ''): Promise<string | null> {
   const l = await prisma.lead.findFirst({ where: { id: leadId, accountId }, select: { name: true, customFields: true } });
   if (!l) return 'Lead não encontrado';
   const cf = (l.customFields || {}) as Cf;
@@ -116,8 +116,8 @@ export async function pedirPropostaSiopi(accountId: string, leadId: string, por:
   if (st.status === 'RODANDO' && st.inicio && Date.now() - Date.parse(st.inicio) < leaseDe(st)) return 'A extensão já está com a proposta deste card';
   const cpfs = cpfsDaProposta(cf);
   if (!cpfs.length) return 'Sem CPF dos participantes (ficha de cadastro/card)';
-  await salvarP(leadId, (x) => { x.status = 'FILA'; x.passo = 'abrir'; x.pedidoEm = new Date().toISOString(); x.por = por; x.tentativas = 0; x.cpfs = cpfs.length; delete x.inicio; if (nova) x.nova = true; else delete x.nova; });
-  await note(leadId, `🏠 SIOPI — ${nova ? `proposta NOVA na fila (${por}; mudou a amortização/indexador da avaliação${cf.num_proposta ? ` — SICAQ ${cf.num_proposta}` : ''}${st.escolhida ? `; a ${st.escolhida} fica como está` : ''}): a extensão NÃO procura a existente, ` : `proposta da contratação na fila (${por}): a extensão `}abre a "Nova Proposta Individual PF" com o CPF do tomador da avaliação, clica em "Próximo Passo" e traz a tela pra cá. Nada além disso é preenchido.`);
+  await salvarP(leadId, (x) => { x.status = 'FILA'; x.passo = 'abrir'; x.pedidoEm = new Date().toISOString(); x.por = por; x.tentativas = 0; x.cpfs = cpfs.length; delete x.inicio; if (nova) { x.nova = true; x.novaCriar = criar; x.novaItem = String(item || '').replace(/\D/g, '') || null; } else { delete x.nova; delete x.novaCriar; delete x.novaItem; } });
+  await note(leadId, `🏠 SIOPI — ${nova ? `proposta NOVA na fila (${por}; mudou a amortização/indexador da avaliação${cf.num_proposta ? ` — SICAQ ${cf.num_proposta}` : ''}${st.escolhida ? `; a ${st.escolhida} fica como está` : ''}): a extensão NÃO procura a existente, ` : `proposta da contratação na fila (${por}): a extensão `}abre a "Nova Proposta Individual PF" com o CPF do tomador da avaliação, clica em "Próximo Passo" e ${nova ? `escolhe "com base na Avaliação de Risco (PF2)", o item de produto ${item ? item : 'CCSBPE SFH - TR - Aquisição de Imóvel'} e a agência da PF2${criar ? ' e CRIA a proposta (Próximo)' : ' — sem criar'}` : 'traz a tela pra cá. Nada além disso é preenchido'}.`);
   logActivity({ accountId, userId, userName: por, action: 'lead_edited', leadId, leadName: l.name, summary: 'pediu a proposta no SIOPI (contratação CAIXA)' } as any);
   return null;
 }
@@ -177,7 +177,7 @@ export async function proximaPropostaSiopi(accountId: string): Promise<any | nul
     if (!cpfs.length) { await salvarP(id, (x) => { x.status = 'ERRO'; x.erro = 'sem CPF'; x.fim = new Date().toISOString(); }); continue; }
     await salvarP(id, (x) => { x.status = 'RODANDO'; x.inicio = new Date().toISOString(); x.tentativas = (x.tentativas || 0) + 1; });
     // A extensão procura a proposta pelo CPF ANTES de criar (Fabio 18/11: "primeiro precisa ver se o Caixa Aqui criou a proposta automaticamente"); propagada e não achada = para.
-    return { tipo: 'proposta', passo: st.passo || 'abrir', leadId: id, leadName: l!.name, cpfs, propagada: avaliacaoPropagada(cf) === true, siric: cf.num_proposta || cf._fhChosen?.proposta || null, nova: st.nova === true && (st.passo || 'abrir') === 'abrir' };
+    return { tipo: 'proposta', passo: st.passo || 'abrir', leadId: id, leadName: l!.name, cpfs, propagada: avaliacaoPropagada(cf) === true, siric: cf.num_proposta || cf._fhChosen?.proposta || null, ...(st.nova === true && (st.passo || 'abrir') === 'abrir' ? { nova: true, criar: st.novaCriar === true, item: st.novaItem || '', anteriores: [...new Set([st.escolhida, ...((st.propostas || []) as any[]).map((p) => p?.numero)].filter(Boolean))] } : {}) };
   }
   return null;
 }
@@ -197,7 +197,7 @@ export async function reportPropostaSiopi(accountId: string, leadId: string, b: 
   }
   if (b.passo === 'documentos' || ETAPAS_SIMPLES.includes(String(b.passo))) { await reportEtapa0812(accountId, leadId, l.name, etapa, b, tela); return; }
   await salvarP(leadId, (x) => {
-    x.status = ['TELA', 'JA_EXISTE', 'NAO_ACHOU', 'COMPLEMENTADO', 'PREENCHIDO', 'IMOVEL_VINCULADO', 'IMOVEL_ACHADO', 'IMOVEL_CADASTRADO', 'IMOVEL_CADASTRO_PREENCHIDO', 'VALORES_SALVOS', 'VALORES_PREENCHIDOS', 'PARTICIPANTES_INCLUIDOS', 'PARTICIPANTE_PREENCHIDO'].includes(etapa) ? etapa : 'ERRO';
+    x.status = ['TELA', 'CRIADA', 'NOVA_PREENCHIDA', 'JA_EXISTE', 'NAO_ACHOU', 'COMPLEMENTADO', 'PREENCHIDO', 'IMOVEL_VINCULADO', 'IMOVEL_ACHADO', 'IMOVEL_CADASTRADO', 'IMOVEL_CADASTRO_PREENCHIDO', 'VALORES_SALVOS', 'VALORES_PREENCHIDOS', 'PARTICIPANTES_INCLUIDOS', 'PARTICIPANTE_PREENCHIDO'].includes(etapa) ? etapa : 'ERRO';
     if (b.passo === 'participantes') {
       const bb = b as any;
       x.participantes = { ...(x.participantes || {}), resultado: etapa, feitos: bb.feitos || [], jaEstavam: bb.jaEstavam || [], lista: bb.lista || [], avisos: bb.avisos || [], precisaEtapa: !!bb.precisaEtapa, etapaAtual: bb.etapaAtual || null, at: new Date().toISOString(), ...(bb.etapaAlterada ? { etapaAlterada: bb.etapaAlterada } : {}) };
@@ -216,13 +216,19 @@ export async function reportPropostaSiopi(accountId: string, leadId: string, b: 
     if (Array.isArray(b.propostas)) x.propostas = b.propostas.slice(0, 20).map((p) => ({ numero: String(p?.numero || ''), linha: String(p?.linha || '').slice(0, 300) }));
     // Mais de uma proposta ativa: segue só a MAIS RECENTE (maior número sequencial da agência) e as outras ficam como estão (Fabio 18/11: "deixa as duas ativas e segue
     // apenas com a proposta mais recente").
+    // Proposta NOVA criada (Fabio 11/12: mudou amortização/indexador): ela vira a escolhida; a anterior fica registrada e intacta no SIOPI.
+    if (etapa === 'CRIADA' && /^\d{4}\.\d{4}\.\d{7}-\d$/.test(String((b as any).numero || ''))) { const bb = b as any; if (x.escolhida && x.escolhida !== bb.numero) x.anteriores = [...new Set([...(x.anteriores || []), x.escolhida])]; x.escolhida = bb.numero; x.criada = { numero: bb.numero, sicaq: bb.sicaq || null, preenchido: bb.preenchido || null, avisos: bb.avisos || [], at: new Date().toISOString() }; x.propostas = [{ numero: bb.numero, linha: `${bb.numero} (nova, ${bb.preenchido?.item || ''})` }, ...((x.propostas || []) as any[]).filter((p: any) => p.numero !== bb.numero)].slice(0, 20); delete x.nova; delete x.novaCriar; delete x.novaItem; }
+    if (etapa === 'NOVA_PREENCHIDA') x.novaPreenchida = { preenchido: (b as any).preenchido || null, at: new Date().toISOString() };
     if (etapa === 'JA_EXISTE' && Array.isArray(x.propostas) && x.propostas.length) x.escolhida = maisRecente(x.propostas.filter((p: any) => !/cancelad|inativ/i.test(p.linha)).map((p: any) => p.numero)) || x.propostas[0].numero;
     if (tela) { x.ultimaTela = { at: new Date().toISOString(), passo: b.passo || x.passo, cpfUsado: b.cpfUsado || null, ...tela }; x.telas = [...(x.telas || []), { at: new Date().toISOString(), passo: b.passo || x.passo, titulo: tela.titulo, etapa }].slice(-15); }
   });
   const campos = (tela?.campos || []).filter((c: any) => c?.nome).map((c: any) => `• ${c.rotulo || c.nome}${c.valor ? `: ${c.valor}` : ''}${c.opcoes ? ` [${c.opcoes.length} opções]` : ''}`).slice(0, 40);
   const botoes = (tela?.botoes || []).map((x: any) => x.texto).filter(Boolean).slice(0, 30);
   const props = Array.isArray(b.propostas) ? b.propostas.map((p) => `• ${p?.linha || p?.numero}`).slice(0, 10) : [];
-  const resumo = etapa === 'TELA' ? `abriu "${tela?.titulo || 'tela seguinte'}"${b.cpfUsado ? ` (com o ${b.cpfUsado}º CPF)` : ''}`
+  const pre = ((b as any).preenchido || {}) as Record<string, string>;
+  const resumo = etapa === 'CRIADA' ? `proposta NOVA CRIADA: ${(b as any).numero}${(b as any).sicaq ? ` — SICAQ ${(b as any).sicaq}` : ''} (item ${pre.item || '?'}, agência ${pre.agencia || '?'}). Ela passa a ser a proposta do card; a anterior fica como está no SIOPI.${((b as any).avisos || []).length ? `\nAvisos do SIOPI: ${((b as any).avisos as string[]).join(' | ')}` : ''}`
+    : etapa === 'NOVA_PREENCHIDA' ? `proposta nova PREENCHIDA, sem criar: item ${pre.item || '?'}, agência ${pre.agencia || '?'}, agendamento ${pre.agendamento || '?'}.`
+    : etapa === 'TELA' ? `abriu "${tela?.titulo || 'tela seguinte'}"${b.cpfUsado ? ` (com o ${b.cpfUsado}º CPF)` : ''}`
     : etapa === 'JA_EXISTE' ? `o SIOPI JÁ TEM proposta pro ${b.cpfUsado || 1}º CPF — não criei outra:\n${props.join('\n')}${(b.propostas || []).length > 1 ? `\nSeguimos só pela mais recente: ${maisRecente((b.propostas || []).filter((p) => !/cancelad|inativ/i.test(String(p?.linha || ''))).map((p) => String(p?.numero || ''))) || b.propostas![0]?.numero}; as outras ficam ativas, sem mexer (Fabio 18/11).` : ''}`
       : etapa === 'NAO_ACHOU' ? `NÃO ACHEI a proposta — ${b.erro || ''}`
         : etapa === 'VALORES_SALVOS' || etapa === 'VALORES_PREENCHIDOS' ? (() => {
@@ -241,7 +247,7 @@ export async function reportPropostaSiopi(accountId: string, leadId: string, b: 
         : etapa === 'COMPLEMENTADO' || etapa === 'PREENCHIDO' ? `Complementar Dados da ${(b as any).numero || 'proposta'} ${etapa === 'COMPLEMENTADO' ? 'SALVO' : 'preenchido (sem salvar)'}:\n${Object.entries(((b as any).feito || {}) as Record<string, string>).map(([k, v]) => `• ${k}: ${v}`).join('\n')}${((b as any).avisos || []).length ? `\nAvisos do SIOPI: ${((b as any).avisos as string[]).join(' | ')}` : ''}`
           : `PAROU — ${b.erro || 'erro'}${/nuSstmaAmortizacao|amortiza[çc][ãa]o|indexador/i.test(String(b.erro || '')) ? '\n➡️ A proposta nasceu com outra amortização/indexador. Regra do Fabio (11/12): mudou o sistema de amortização ou o indexador → criar uma proposta NOVA no SIOPI (POST /siopi-proposta/:id/pedir { nova: true }).' : ''}${(b as any).feito ? `\n(preenchido até: ${Object.keys((b as any).feito).join(', ')})` : ''}${((b as any).avisos || []).length ? `\nAvisos do SIOPI: ${((b as any).avisos as string[]).join(' | ')}` : ''}`;
   await note(leadId, `🏠 SIOPI — proposta (${b.passo || 'abrir'}): ${resumo}${tela?.texto ? `\n\n${tela.texto.slice(0, 2500)}` : ''}${campos.length ? `\n\nCampos:\n${campos.join('\n')}` : ''}${botoes.length ? `\n\nBotões: ${botoes.join(' · ')}` : ''}`);
-  try { (require('./push.service') as typeof import('./push.service')).sendPushToAccount(accountId, { title: `🏠 ${l.name}: proposta no SIOPI`, body: (etapa === 'PARTICIPANTES_INCLUIDOS' ? `vendedores incluídos na proposta: ${(((b as any).feitos || []) as any[]).map((f) => f.nome).join(', ') || 'já estavam'}` : (b as any).precisaEtapa ? `participantes: a proposta está "${(b as any).etapaAtual || 'Negociada'}" — precisa voltar pra Em Negociação` : etapa === 'VALORES_SALVOS' ? `Valores da Operação salvos${((b as any).calculo || {}).prestacao ? ` — prestação ${(b as any).calculo.prestacao}` : ''}` : etapa === 'IMOVEL_VINCULADO' ? `imóvel ${((b as any).imovel || {}).codigo || ''} vinculado à proposta` : etapa === 'IMOVEL_ACHADO' ? `imóvel ${((b as any).imovel || {}).codigo || ''} achado (não vinculado)` : etapa === 'TELA' ? `abriu "${tela?.titulo || 'tela seguinte'}"` : etapa === 'JA_EXISTE' ? `já existe: ${(b.propostas || []).map((p) => p?.numero).join(', ')}` : `parou: ${b.erro || 'erro'}`).slice(0, 160), leadId }).catch(() => {}); } catch { /* só aviso */ }
+  try { (require('./push.service') as typeof import('./push.service')).sendPushToAccount(accountId, { title: `🏠 ${l.name}: proposta no SIOPI`, body: (etapa === 'PARTICIPANTES_INCLUIDOS' ? `vendedores incluídos na proposta: ${(((b as any).feitos || []) as any[]).map((f) => f.nome).join(', ') || 'já estavam'}` : (b as any).precisaEtapa ? `participantes: a proposta está "${(b as any).etapaAtual || 'Negociada'}" — precisa voltar pra Em Negociação` : etapa === 'VALORES_SALVOS' ? `Valores da Operação salvos${((b as any).calculo || {}).prestacao ? ` — prestação ${(b as any).calculo.prestacao}` : ''}` : etapa === 'IMOVEL_VINCULADO' ? `imóvel ${((b as any).imovel || {}).codigo || ''} vinculado à proposta` : etapa === 'IMOVEL_ACHADO' ? `imóvel ${((b as any).imovel || {}).codigo || ''} achado (não vinculado)` : etapa === 'CRIADA' ? `proposta nova criada: ${(b as any).numero}` : etapa === 'TELA' ? `abriu "${tela?.titulo || 'tela seguinte'}"` : etapa === 'JA_EXISTE' ? `já existe: ${(b.propostas || []).map((p) => p?.numero).join(', ')}` : `parou: ${b.erro || 'erro'}`).slice(0, 160), leadId }).catch(() => {}); } catch { /* só aviso */ }
 }
 
 /** CAIXA aprovou (Fabio 18/11: "ele pode verificar isso quando aprovar o crédito"): anota se a proposta já existe no SIOPI. Propagada → a extensão só PROCURA a
