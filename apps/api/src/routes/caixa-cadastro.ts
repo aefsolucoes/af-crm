@@ -143,6 +143,16 @@ router.post('/:leadId/estado-civil', requirePermission('funnel_manage'), async (
   res.json({ ok: true });
 });
 
+// PIS informado pela equipe (Fabio 11/12, Windson): vale no cadastro da CAIXA no lugar da ficha (o SIOPI exige o PIS no SICLI com FGTS +3 anos).
+router.post('/:leadId/pis', requirePermission('funnel_manage'), async (req: AuthRequest, res: Response) => {
+  const { ordem, pis } = req.body as { ordem?: number; pis?: string };
+  if (!ordem || !pis) return res.status(400).json({ error: 'ordem e pis obrigatórios' });
+  const { informarPis } = require('../services/caixa-cadastro.service') as typeof import('../services/caixa-cadastro.service');
+  const erro = await informarPis(req.user!.accountId, req.params.leadId, Number(ordem), String(pis), await nomeDe(req)).catch((e) => e?.message || 'erro');
+  if (erro) return res.status(400).json({ error: erro });
+  res.json({ ok: true });
+});
+
 // Órgão emissor / UF do RG informados pela equipe (Fabio 16/11, Danniele: "SSP/DF"): valem no lugar da ficha, mesmo quando ela é refeita.
 router.post('/:leadId/identidade', requirePermission('funnel_manage'), async (req: AuthRequest, res: Response) => {
   const { ordem, orgao, uf } = req.body as { ordem?: number; orgao?: string; uf?: string };
@@ -191,6 +201,8 @@ router.post('/:leadId/cadastrar', async (req: AuthRequest, res: Response) => {
   const quem = (await prisma.user.findUnique({ where: { id: req.user!.id }, select: { name: true } }))?.name || 'equipe';
   const erro = await pedirCadastroParticipantes(req.user!.accountId, req.params.leadId, ordens, quem).catch((e) => e?.message || 'erro');
   if (erro) return res.status(400).json({ error: erro });
+  // `concluir` (Fabio 11/12, Windson: "refazer no Caixa Aqui sem alterar nenhum dado, apenas adicionar o PIS"): páginas como estão + o PIS da ficha/informado.
+  if (req.body?.concluir === true) { const { marcarSoConcluir } = require('../services/caixa-cadastro.service') as typeof import('../services/caixa-cadastro.service'); const n = await marcarSoConcluir(req.params.leadId); return res.json({ ok: true, soConcluir: n }); }
   res.json({ ok: true });
 });
 

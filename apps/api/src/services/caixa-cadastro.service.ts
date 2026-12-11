@@ -123,7 +123,9 @@ export const participantesDa = (cf: Cf): any[] => {
     const n = Number(p.ordem) || i + 1;
     // Estado civil informado pela equipe (Fabio 09/11: divórcio recente, sem documento na pasta) manda no da ficha e continua valendo quando ela é refeita.
     const estadoCivil = String(cf[`estado_civil_${n}`] || '').trim();
-    return comIdentidadeInformada(comComprovanteInformado(comRendaInformada({ ...p, ordem: n, cpf: String(p.cpf || cf[`cpf_${n}`] || '').replace(/\D/g, ''), telefone: cf[`telefone_${n}`] || '', email: cf[`email_${n}`] || '', ...(estadoCivil ? { estadoCivil, faltando: (Array.isArray(p.faltando) ? p.faltando : []).filter((f: unknown) => !/estado civil/i.test(String(f))) } : {}) }, cf, n), cf, n), cf, n);
+    // PIS informado pela equipe (Fabio 11/12, Windson: o SIOPI recusa "FGTS há +3 anos sem PIS no SICLI" e o PIS não está em documento da pasta).
+    const pis = String(cf[`pis_${n}`] || '').replace(/\D/g, '');
+    return comIdentidadeInformada(comComprovanteInformado(comRendaInformada({ ...p, ordem: n, cpf: String(p.cpf || cf[`cpf_${n}`] || '').replace(/\D/g, ''), telefone: cf[`telefone_${n}`] || '', email: cf[`email_${n}`] || '', ...(estadoCivil ? { estadoCivil, faltando: (Array.isArray(p.faltando) ? p.faltando : []).filter((f: unknown) => !/estado civil/i.test(String(f))) } : {}), ...(pis.length === 11 ? { pis } : {}) }, cf, n), cf, n), cf, n);
   });
   // CPF do cônjuge: a certidão de casamento não traz — se o cônjuge é o outro participante do card, usa o CPF dele (Jézer/Bianca 29/10).
   const primeiroNome = (s: string) => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase().trim().split(/\s+/)[0];
@@ -366,6 +368,28 @@ export async function informarIdentidade(accountId: string, leadId: string, orde
   await prisma.$executeRaw`UPDATE "Lead" SET "customFields" = COALESCE("customFields", '{}'::jsonb) || ${JSON.stringify({ ...(orgao ? { [`orgao_rg_${ordem}`]: orgao } : {}), ...(uf ? { [`uf_rg_${ordem}`]: uf } : {}) })}::jsonb WHERE id = ${leadId}`;
   await prisma.note.create({ data: { leadId, type: 'COMMENT', content: `📋 RG de ${p.nome || `${ordem}º participante`}: ${[orgao && `órgão emissor ${orgao}`, uf && `UF ${uf}`].filter(Boolean).join(', ')} — informado por ${por}. Vale no cadastro da CAIXA no lugar do que a ficha trouxer.` } }).catch(() => {});
   await cadastroAutomatico(accountId, leadId).catch((e) => console.error('[CAIXA] cadastro automático:', e?.message));
+  return null;
+}
+
+/** PIS/NIS válido (11 dígitos, dígito verificador pelos pesos 3 2 9 8 7 6 5 4 3 2). Pura. */
+export function pisValido(v: unknown): boolean {
+  const d = String(v ?? '').replace(/\D/g, '');
+  if (d.length !== 11 || /^(\d)\1+$/.test(d)) return false;
+  const soma = [3, 2, 9, 8, 7, 6, 5, 4, 3, 2].reduce((a, w, i) => a + w * Number(d[i]), 0);
+  const r = 11 - (soma % 11);
+  return (r >= 10 ? 0 : r) === Number(d[10]);
+}
+
+/** PIS informado pela equipe (Fabio 11/12, Windson): grava `pis_N`, que vale no cadastro da CAIXA no lugar do da ficha (a ficha refeita não apaga). */
+export async function informarPis(accountId: string, leadId: string, ordem: number, pis: string, por: string): Promise<string | null> {
+  const d = String(pis || '').replace(/\D/g, '');
+  if (!pisValido(d)) return 'PIS inválido (11 dígitos, dígito verificador não confere)';
+  const l = await prisma.lead.findFirst({ where: { id: leadId, accountId }, select: { customFields: true } });
+  if (!l) return 'Lead não encontrado';
+  const p = participantesDa((l.customFields || {}) as Cf).find((x) => x.ordem === ordem);
+  if (!p) return 'Participante não encontrado';
+  await prisma.$executeRaw`UPDATE "Lead" SET "customFields" = COALESCE("customFields", '{}'::jsonb) || ${JSON.stringify({ [`pis_${ordem}`]: d })}::jsonb WHERE id = ${leadId}`;
+  await prisma.note.create({ data: { leadId, type: 'COMMENT', content: `📋 PIS de ${p.nome || `${ordem}º participante`} informado por ${por}: ${d.slice(0, 3)}.${d.slice(3, 8)}.${d.slice(8, 10)}-${d.slice(10)}. Vale no cadastro da CAIXA no lugar do que a ficha trouxer.` } }).catch(() => {});
   return null;
 }
 
