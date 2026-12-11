@@ -567,7 +567,11 @@ async function reportEtapa0812(accountId: string, leadId: string, leadName: stri
     if (fx) { curto = `${curto} → ${fx}`; txt = `${txt}\n\n🔁 ${fx}`; }
   }
   if (b.passo === 'checklist' && ok && x.passo === 'validacaoProposta' && x.pedidoEm === agora) txt = `${txt}\n\n🔁 Dossiê Digital incluído → Validação da Proposta (depois: encaminhar à conformidade, só com o OK do Fabio).`;
-  if (b.passo === 'validacaoProposta' && ok) txt = `${txt}\n\nPróximo: encaminhar à conformidade (\"finalizar o SIOPI\", Fabio 11/12) — só com o OK do Fabio.`;
+  if (b.passo === 'validacaoProposta' && ok) {
+    // Impeditivo = ícone ico-erro-x (legenda do SIOPI); o do parecer de conformidade e a própria legenda não contam (Windson 11/12).
+    const imp = (((b.resultado || {}).icones || []) as { img?: string; texto?: string }[]).filter((i) => /ico-erro-x/.test(String(i.img)) && !/parecer de conformidade|impeditivas para encaminhamento|^Item de verifica/i.test(String(i.texto || ''))).map((i) => String(i.texto || '').trim().slice(0, 160));
+    txt = `${txt}\n\n${imp.length ? `Antes de encaminhar à conformidade ("finalizar o SIOPI", Fabio 11/12), falta (impeditivo):\n${imp.map((y) => `• ${y}`).join('\n')}` : 'Sem impeditivos: pronta pra encaminhar à conformidade ("finalizar o SIOPI", Fabio 11/12) — só com o OK do Fabio.'}`;
+  }
   await note(leadId, `🏠 SIOPI — proposta ${x.escolhida || ''} (${b.passo}): ${txt}`);
   // Checklist PENDENTE pelo "DOSSIE DIGITAL HABITACIONAL – Inexistente" (Fabio 11/12): falta CRIAR o Dossiê Digital. O CRM monta o PDF na pasta principal e confere na tela;
   // gravar na proposta pede a autenticidade da equipe (ORIGINAL ou MO30595).
