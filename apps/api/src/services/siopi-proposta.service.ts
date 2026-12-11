@@ -290,8 +290,11 @@ export async function pedirComplementarSiopi(accountId: string, leadId: string, 
   const venc = mais30(ag);
   const { enderecoDoImovel } = require('./certidao-offer.service') as typeof import('./certidao-offer.service');
   const end = await enderecoDoImovel(leadId, cf).catch(() => null);
-  const ufIm = String(end?.uf || cf.uf_imovel || '').toUpperCase().slice(0, 2) || 'DF';
-  const munIm = ufIm === 'DF' ? 'BRASILIA' : String(end?.cidade || cf.cidade_imovel || '').trim();
+  // A vistoria da CAIXA manda (Marcos 11/12: imóvel em FORMOSA/GO, matrícula 52.519, e o Complementar saiu "BRASILIA/DF" pela cidade do cliente).
+  const vi = (cf._vistoriaCaixa?.dados?.imovel || {}) as Cf;
+  const ufVi = String(vi.uf || '').toUpperCase().slice(0, 2);
+  const ufIm = ufVi || String(end?.uf || cf.uf_imovel || '').toUpperCase().slice(0, 2) || 'DF';
+  const munIm = ufIm === 'DF' ? 'BRASILIA' : String((ufVi && vi.municipio) || end?.cidade || cf.cidade_imovel || '').trim();
   // Unidade de cobrança = a agência da CONTA CAIXA da cliente (Fabio 18/11: "unidade de cobrança é a mesma da conta da cliente") — campo agencia_conta_caixa do card.
   const agencia = String(d.agencia || cf.agencia_conta_caixa || '').replace(/\D/g, '').slice(0, 4);
   if (!agencia) return 'Falta a agência da conta CAIXA da cliente (unidade de cobrança) — informe a agência';
