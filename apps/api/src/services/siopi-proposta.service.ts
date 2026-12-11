@@ -177,7 +177,7 @@ export async function proximaPropostaSiopi(accountId: string): Promise<any | nul
     if (!cpfs.length) { await salvarP(id, (x) => { x.status = 'ERRO'; x.erro = 'sem CPF'; x.fim = new Date().toISOString(); }); continue; }
     await salvarP(id, (x) => { x.status = 'RODANDO'; x.inicio = new Date().toISOString(); x.tentativas = (x.tentativas || 0) + 1; });
     // A extensão procura a proposta pelo CPF ANTES de criar (Fabio 18/11: "primeiro precisa ver se o Caixa Aqui criou a proposta automaticamente"); propagada e não achada = para.
-    return { tipo: 'proposta', passo: st.passo || 'abrir', leadId: id, leadName: l!.name, cpfs, propagada: avaliacaoPropagada(cf) === true, siric: cf.num_proposta || cf._fhChosen?.proposta || null, ...(st.nova === true && (st.passo || 'abrir') === 'abrir' ? { nova: true, criar: st.novaCriar === true, item: st.novaItem || '', anteriores: [...new Set([st.escolhida, ...((st.propostas || []) as any[]).map((p) => p?.numero)].filter(Boolean))] } : {}) };
+    return { tipo: 'proposta', passo: st.passo || 'abrir', leadId: id, leadName: l!.name, cpfs, propagada: avaliacaoPropagada(cf) === true, siric: cf.num_proposta || cf._fhChosen?.proposta || null, ...(st.nova === true && (st.passo || 'abrir') === 'abrir' ? { nova: true, criar: st.novaCriar === true, item: st.novaItem || '', agendamento: assinaturaDaProposta(), anteriores: [...new Set([st.escolhida, ...((st.propostas || []) as any[]).map((p) => p?.numero)].filter(Boolean))] } : {}) };
   }
   return null;
 }
