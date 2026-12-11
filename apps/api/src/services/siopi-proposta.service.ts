@@ -369,7 +369,8 @@ export async function pedirParticipantesSiopi(accountId: string, leadId: string,
   const pessoas = pessoasDaProposta(cf, d.ordens);
   if (!pessoas.length) return 'O card não tem os vendedores com CPF (monte a ficha dos vendedores pela pasta VENDEDOR)';
   const cad = (cf._caixaVendedores?.cadastros || {}) as Record<string, any>;
-  const semCadastro = pessoas.filter((p) => cad[p.ordem]?.status !== 'GRAVADO');
+  // "Identificação Positiva" no Caixa Aqui = o CPF JÁ está na base da CAIXA (cliente) — o SIOPI acha (Windson 10/12: Selma tem conta CAIXA e o RG sem pai).
+  const semCadastro = pessoas.filter((p) => !/^GRAVADO|identifica[çc][ãa]o positiva/i.test(String(cad[p.ordem]?.status || '')));
   if (semCadastro.length) return `Cadastre no Caixa Aqui antes (sem cadastro o SIOPI não acha): ${semCadastro.map((p) => p.nome).join(', ')}`;
   let numero: string | undefined;
   if (d.numero) {
