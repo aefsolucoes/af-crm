@@ -105,8 +105,9 @@ export function pessoasDaProposta(cf: Cf, ordens?: number[]): { ordem: number; c
     .map((p: any) => ({ ordem: Number(p.ordem), cpf: String(p.cpf).replace(/\D/g, ''), nome: String(p.nome || ''), conjugeCpf: String(p.conjuge?.cpf || '').replace(/\D/g, '') || null, conjugeNome: p.conjuge?.nome || null, lei6515: lei6515(p.dataCasamento) }));
 }
 
-/** A equipe pede a proposta no SIOPI (passo "abrir"). Erro em texto. */
-export async function pedirPropostaSiopi(accountId: string, leadId: string, por: string, userId: string | null = null): Promise<string | null> {
+/** A equipe pede a proposta no SIOPI (passo "abrir"). `nova` = Nova Proposta mesmo com outra já no SIOPI (Fabio 11/12: "sempre que mudar o indexador ou sistema de
+ *  amortização, precisa criar uma nova" — a proposta fica presa à amortização/indexador da avaliação com que nasceu). Erro em texto. */
+export async function pedirPropostaSiopi(accountId: string, leadId: string, por: string, userId: string | null = null, nova = false): Promise<string | null> {
   const l = await prisma.lead.findFirst({ where: { id: leadId, accountId }, select: { name: true, customFields: true } });
   if (!l) return 'Lead não encontrado';
   const cf = (l.customFields || {}) as Cf;
@@ -115,8 +116,8 @@ export async function pedirPropostaSiopi(accountId: string, leadId: string, por:
   if (st.status === 'RODANDO' && st.inicio && Date.now() - Date.parse(st.inicio) < leaseDe(st)) return 'A extensão já está com a proposta deste card';
   const cpfs = cpfsDaProposta(cf);
   if (!cpfs.length) return 'Sem CPF dos participantes (ficha de cadastro/card)';
-  await salvarP(leadId, (x) => { x.status = 'FILA'; x.passo = 'abrir'; x.pedidoEm = new Date().toISOString(); x.por = por; x.tentativas = 0; x.cpfs = cpfs.length; delete x.inicio; });
-  await note(leadId, `🏠 SIOPI — proposta da contratação na fila (${por}): a extensão abre a "Nova Proposta Individual PF" com o CPF do tomador da avaliação, clica em "Próximo Passo" e traz a tela pra cá. Nada além disso é preenchido.`);
+  await salvarP(leadId, (x) => { x.status = 'FILA'; x.passo = 'abrir'; x.pedidoEm = new Date().toISOString(); x.por = por; x.tentativas = 0; x.cpfs = cpfs.length; delete x.inicio; if (nova) x.nova = true; else delete x.nova; });
+  await note(leadId, `🏠 SIOPI — ${nova ? `proposta NOVA na fila (${por}; mudou a amortização/indexador da avaliação${cf.num_proposta ? ` — SICAQ ${cf.num_proposta}` : ''}${st.escolhida ? `; a ${st.escolhida} fica como está` : ''}): a extensão NÃO procura a existente, ` : `proposta da contratação na fila (${por}): a extensão `}abre a "Nova Proposta Individual PF" com o CPF do tomador da avaliação, clica em "Próximo Passo" e traz a tela pra cá. Nada além disso é preenchido.`);
   logActivity({ accountId, userId, userName: por, action: 'lead_edited', leadId, leadName: l.name, summary: 'pediu a proposta no SIOPI (contratação CAIXA)' } as any);
   return null;
 }
@@ -176,7 +177,7 @@ export async function proximaPropostaSiopi(accountId: string): Promise<any | nul
     if (!cpfs.length) { await salvarP(id, (x) => { x.status = 'ERRO'; x.erro = 'sem CPF'; x.fim = new Date().toISOString(); }); continue; }
     await salvarP(id, (x) => { x.status = 'RODANDO'; x.inicio = new Date().toISOString(); x.tentativas = (x.tentativas || 0) + 1; });
     // A extensão procura a proposta pelo CPF ANTES de criar (Fabio 18/11: "primeiro precisa ver se o Caixa Aqui criou a proposta automaticamente"); propagada e não achada = para.
-    return { tipo: 'proposta', passo: st.passo || 'abrir', leadId: id, leadName: l!.name, cpfs, propagada: avaliacaoPropagada(cf) === true, siric: cf.num_proposta || cf._fhChosen?.proposta || null };
+    return { tipo: 'proposta', passo: st.passo || 'abrir', leadId: id, leadName: l!.name, cpfs, propagada: avaliacaoPropagada(cf) === true, siric: cf.num_proposta || cf._fhChosen?.proposta || null, nova: st.nova === true && (st.passo || 'abrir') === 'abrir' };
   }
   return null;
 }
@@ -238,7 +239,7 @@ export async function reportPropostaSiopi(accountId: string, leadId: string, b: 
         : etapa === 'IMOVEL_CADASTRADO' || etapa === 'IMOVEL_CADASTRO_PREENCHIDO' ? `cadastro do imóvel ${etapa === 'IMOVEL_CADASTRADO' ? 'SALVO no SIOPI e importado na proposta' : 'preenchido (sem salvar)'}: ${Object.entries(((b as any).feito || {}) as Record<string, unknown>).map(([k, v]) => `${k} ${v}`).join(', ')}.${((b as any).avisos || []).length ? `\nAvisos do SIOPI: ${((b as any).avisos as string[]).join(' | ')}` : ''}`
         : etapa === 'IMOVEL_VINCULADO' || etapa === 'IMOVEL_ACHADO' ? (() => { const im = ((b as any).imovel || {}) as Record<string, any>; return `imóvel ${im.codigo || ''} ${etapa === 'IMOVEL_ACHADO' ? 'achado (NÃO vinculado — só conferência)' : im.jaVinculado ? `já estava vinculado à proposta${im.igual === false ? ' — ⚠️ É OUTRO imóvel, não o da vistoria' : ''}` : 'VINCULADO à proposta e conferido'}: matrícula ${im.matricula || '?'}, ${im.cartorio || ''}; ${[im.logradouro, im.numero].filter(Boolean).join(' ')}${im.bairro ? `, ${im.bairro}` : ''}${im.municipio ? ` — ${im.municipio}` : ''}${im.compraVenda ? `; compra e venda R$ ${im.compraVenda}` : ''}.${((b as any).avisos || []).length ? `\nAvisos do SIOPI: ${((b as any).avisos as string[]).join(' | ')}` : ''}${etapa === 'IMOVEL_VINCULADO' ? '\nPróximo: Valores da Operação (selecionar a avaliação/laudo do imóvel).' : ''}`; })()
         : etapa === 'COMPLEMENTADO' || etapa === 'PREENCHIDO' ? `Complementar Dados da ${(b as any).numero || 'proposta'} ${etapa === 'COMPLEMENTADO' ? 'SALVO' : 'preenchido (sem salvar)'}:\n${Object.entries(((b as any).feito || {}) as Record<string, string>).map(([k, v]) => `• ${k}: ${v}`).join('\n')}${((b as any).avisos || []).length ? `\nAvisos do SIOPI: ${((b as any).avisos as string[]).join(' | ')}` : ''}`
-          : `PAROU — ${b.erro || 'erro'}${(b as any).feito ? `\n(preenchido até: ${Object.keys((b as any).feito).join(', ')})` : ''}${((b as any).avisos || []).length ? `\nAvisos do SIOPI: ${((b as any).avisos as string[]).join(' | ')}` : ''}`;
+          : `PAROU — ${b.erro || 'erro'}${/nuSstmaAmortizacao|amortiza[çc][ãa]o|indexador/i.test(String(b.erro || '')) ? '\n➡️ A proposta nasceu com outra amortização/indexador. Regra do Fabio (11/12): mudou o sistema de amortização ou o indexador → criar uma proposta NOVA no SIOPI (POST /siopi-proposta/:id/pedir { nova: true }).' : ''}${(b as any).feito ? `\n(preenchido até: ${Object.keys((b as any).feito).join(', ')})` : ''}${((b as any).avisos || []).length ? `\nAvisos do SIOPI: ${((b as any).avisos as string[]).join(' | ')}` : ''}`;
   await note(leadId, `🏠 SIOPI — proposta (${b.passo || 'abrir'}): ${resumo}${tela?.texto ? `\n\n${tela.texto.slice(0, 2500)}` : ''}${campos.length ? `\n\nCampos:\n${campos.join('\n')}` : ''}${botoes.length ? `\n\nBotões: ${botoes.join(' · ')}` : ''}`);
   try { (require('./push.service') as typeof import('./push.service')).sendPushToAccount(accountId, { title: `🏠 ${l.name}: proposta no SIOPI`, body: (etapa === 'PARTICIPANTES_INCLUIDOS' ? `vendedores incluídos na proposta: ${(((b as any).feitos || []) as any[]).map((f) => f.nome).join(', ') || 'já estavam'}` : (b as any).precisaEtapa ? `participantes: a proposta está "${(b as any).etapaAtual || 'Negociada'}" — precisa voltar pra Em Negociação` : etapa === 'VALORES_SALVOS' ? `Valores da Operação salvos${((b as any).calculo || {}).prestacao ? ` — prestação ${(b as any).calculo.prestacao}` : ''}` : etapa === 'IMOVEL_VINCULADO' ? `imóvel ${((b as any).imovel || {}).codigo || ''} vinculado à proposta` : etapa === 'IMOVEL_ACHADO' ? `imóvel ${((b as any).imovel || {}).codigo || ''} achado (não vinculado)` : etapa === 'TELA' ? `abriu "${tela?.titulo || 'tela seguinte'}"` : etapa === 'JA_EXISTE' ? `já existe: ${(b.propostas || []).map((p) => p?.numero).join(', ')}` : `parou: ${b.erro || 'erro'}`).slice(0, 160), leadId }).catch(() => {}); } catch { /* só aviso */ }
 }

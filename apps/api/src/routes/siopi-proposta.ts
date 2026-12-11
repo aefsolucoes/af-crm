@@ -21,7 +21,7 @@ router.get('/:leadId', async (req: AuthRequest, res: Response) => {
 
 router.post('/:leadId/pedir', requirePermission('funnel_manage'), async (req: AuthRequest, res: Response) => {
   const quem = (await prisma.user.findUnique({ where: { id: req.user!.id }, select: { name: true } }))?.name || 'equipe';
-  const erro = await pedirPropostaSiopi(req.user!.accountId, req.params.leadId, quem, req.user!.id).catch((e) => e?.message || 'erro');
+  const erro = await pedirPropostaSiopi(req.user!.accountId, req.params.leadId, quem, req.user!.id, req.body?.nova === true).catch((e) => e?.message || 'erro');
   if (erro) return res.status(400).json({ error: erro });
   res.json({ ok: true });
 });
