@@ -2,12 +2,15 @@ import { Router, Response } from 'express';
 import { authMiddleware, AuthRequest } from '../middleware/auth';
 import { prisma } from '../lib/prisma';
 import { requirePermission } from '../middleware/permission';
+import { leadDaContaParam } from '../middleware/lead-da-conta';
 import { pedirPropostaSiopi, proximaPropostaSiopi, reportPropostaSiopi, pedirComplementarSiopi, pedirImovelSiopi, pedirValoresSiopi, pedirParticipantesSiopi, pedirEtapaSiopi, pedirDocumentosSiopi } from '../services/siopi-proposta.service';
 import { arquivoDoPlano } from '../services/siopi-documentos.service';
 
 // Proposta da contratação da CAIXA no SIOPI (Fabio 16/11 e 18/11) — usada pela extensão "SIOPI (A&F)".
 const router = Router();
 router.use(authMiddleware);
+// Auditoria 14/12: todo :leadId daqui é id de card — só anda se o card for da conta de quem pede (extensões usam o token da mesma conta).
+router.param('leadId', leadDaContaParam);
 
 router.get('/fila', async (req: AuthRequest, res: Response) => {
   try { res.json((await proximaPropostaSiopi(req.user!.accountId)) || null); } catch (e: any) { res.status(500).json({ error: e?.message || 'Erro na fila da proposta' }); }
