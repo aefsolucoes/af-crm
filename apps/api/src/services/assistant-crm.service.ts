@@ -116,9 +116,16 @@ const ROTULO: Record<string, string> = { leadId: 'Cliente', toLeadId: 'Para o ca
 /** Texto do cartão Confirmar: o que a rota faz + em quem + com quais valores (montado no servidor, não pelo modelo). */
 export const descreverPedido = (x: Pedido) => `${x.f.desc.charAt(0).toUpperCase()}${x.f.desc.slice(1)}.${x.linhas.length ? `\n${x.linhas.join('\n')}` : ''}${x.f.aviso ? `\nATENÇÃO: ${x.f.aviso}` : ''}`;
 
-const SEGREDO = /token|secret|passwo?rd|senha|api_?key|base64|p256dh|^auth$|credential/i;
+const SEGREDO = /token|secret|passwo?rd|senha|api_?key|apikey|base64|p256dh|^auth$|credential|private_?key|app_?secret|verify_?token|access_?token|refresh_?token|lead_?intake/i;
+/** Valor que parece token/chave (longo, sem espaço, com letras e números) ou prefixo conhecido: nunca vai pro modelo. */
+const PARECE_TOKEN = /^(?:sk-|eyJ|ghp_|xox[bap]-|EAA[A-Za-z0-9]{10,}|AIza)|^[A-Za-z0-9_\-+/=.]{48,}$/;
+/** Texto (erro de rota, resposta) sem pedaço que pareça token ou chave. */
+export function limparSegredos(t: string): string {
+  return String(t ?? '').replace(/(?:sk-|eyJ|ghp_|xox[bap]-|AIza)[A-Za-z0-9_\-.]{8,}|\b[A-Za-z0-9_\-+/=]{48,}\b/g, '[segredo omitido]');
+}
 /** Resposta da rota enxuta pro modelo: sem segredos nem binários, listas e textos cortados. */
 export function enxugar(v: unknown, nivel = 0, maxItens = 150): unknown {
+  if (typeof v === 'string' && PARECE_TOKEN.test(v) && /[A-Za-z]/.test(v) && /\d/.test(v) && !/^\d{4}-\d{2}-\d{2}/.test(v)) return '[segredo omitido]';
   if (v === null || typeof v !== 'object') return typeof v === 'string' && v.length > (maxItens > 40 ? 300 : 120) ? `${v.slice(0, maxItens > 40 ? 300 : 120)}…` : v;
   if (nivel > 5) return '…';
   if (Array.isArray(v)) {

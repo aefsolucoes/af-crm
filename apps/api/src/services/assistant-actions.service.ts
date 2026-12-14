@@ -1,7 +1,7 @@
 import crypto from 'crypto';
 import { prisma } from '../lib/prisma';
 import { confirmado, dispensado, Fala } from './contato-confirmado';
-import { CRM_TOOLS, montarPedido, descreverPedido, resposta as respostaCrm } from './assistant-crm.service';
+import { CRM_TOOLS, montarPedido, descreverPedido, resposta as respostaCrm, limparSegredos } from './assistant-crm.service';
 
 /**
  * AÇÕES DO ASSISTENTE ("Jarvis", Fabio 29/10: "todas, pode confirmar antes, no botão flutuante"; "preciso que ele entre na conversa também na tela, abra as coisas").
@@ -25,7 +25,7 @@ async function callApi(token: string, method: string, path: string, body?: unkno
   const r = await fetch(`${API()}${path}`, { method, headers: { Authorization: token, 'Content-Type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
   const txt = await r.text();
   let j: any = null; try { j = txt ? JSON.parse(txt) : null; } catch { j = { raw: txt.slice(0, 200) }; }
-  if (!r.ok) throw new Error((j && (j.error || j.message)) || `erro ${r.status}`);
+  if (!r.ok) throw new Error(limparSegredos(String((j && (j.error || j.message)) || `erro ${r.status}`)).slice(0, 400));
   return j;
 }
 
