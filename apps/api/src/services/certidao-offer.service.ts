@@ -51,7 +51,7 @@ export function cidadeUfDe(txt: string): { cidade: string; uf: string } | null {
   let antes = String(txt).slice(0, m.index).replace(/[.\s]+$/, '');
   if (/\b(?:comarca|munic[ií]pio|cidade)\s+(?:de|do|da)\s+/i.test(antes)) antes = antes.replace(/^.*\b(?:comarca|munic[ií]pio|cidade)\s+(?:de|do|da)\s+/i, '');
   else { const reg = /^.*\b(?:im[óo]veis|registro|of[íi]cio|cart[óo]rio)\s+(?:de|do|da)\s+(.+)$/i.exec(antes); if (reg) antes = reg[1]; }
-  antes = (antes.split(/[,;–-]/).pop() || '').trim().replace(/^(?:de|do|da)\s+/i, '');
+  antes = (antes.split(/[,;–(-]/).pop() || '').trim().replace(/^(?:de|do|da)\s+/i, '');
   if (antes.length < 2 || antes.length > 40) return null;
   return { cidade: antes, uf: m[1] };
 }
