@@ -133,6 +133,13 @@ export async function proximaPropostaSiopi(accountId: string): Promise<any | nul
     const cf = (l?.customFields || {}) as Cf;
     const st = cf._siopiProposta || {};
     if (st.status === 'RODANDO' && st.inicio && Date.now() - Date.parse(st.inicio) < leaseDe(st)) return null; // um por vez
+    // 14/12 (Windson): o SICTD salvou e foi direto pra Pendências sem o pop-up "salvo com sucesso"; a extensão ficou esperando e, vencida a reserva, a fila
+    // entregaria o sictdDocs de novo — um 2º dossiê. Passo do SICTD que GRAVA nunca volta sozinho: para e pede pra conferir as Pendências (Fabio: "Sim, corrige").
+    if (st.status === 'RODANDO' && ['sictd', 'sictdDocs'].includes(st.passo) && (st[st.passo] || {}).salvar === true) {
+      await salvarP(id, (x) => { x.status = 'ERRO'; x.fim = new Date().toISOString(); x.erro = 'a extensão não respondeu — confira nas Pendências do SICTD se o dossiê foi salvo antes de pedir de novo'; });
+      await note(id, `⚠️ SICTD — a extensão não respondeu ao ${st.passo === 'sictdDocs' ? 'anexar e salvar o dossiê' : 'criar o dossiê'} e o CRM NÃO repete sozinho (criaria outro dossiê). Confira em Pendências do SICTD (CPF do proponente): se o dossiê está lá "Em Captura", está salvo; se não, peça de novo.`);
+      continue;
+    }
     if (st.status === 'RODANDO' && (st.tentativas || 0) >= 3) {
       await salvarP(id, (x) => { x.status = 'ERRO'; x.fim = new Date().toISOString(); x.erro = 'a extensão largou 3 vezes'; });
       await note(id, '⚠️ SIOPI — proposta: a extensão largou a Nova Proposta 3 vezes. Confira o SIOPI e peça de novo.');
