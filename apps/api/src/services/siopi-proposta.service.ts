@@ -158,7 +158,7 @@ export async function proximaPropostaSiopi(accountId: string): Promise<any | nul
       if (!st.escolhida) { await salvarP(id, (x) => { x.status = 'ERRO'; x.erro = 'sem a proposta escolhida'; x.fim = new Date().toISOString(); }); continue; }
       const e = st[st.passo] || {};
       await salvarP(id, (x) => { x.status = 'RODANDO'; x.inicio = new Date().toISOString(); x.tentativas = (x.tentativas || 0) + 1; });
-      return { tipo: 'proposta', passo: st.passo, leadId: id, leadName: l!.name, numero: st.escolhida, salvar: e.salvar === true, alterarEtapa: e.alterarEtapa === true, obsEtapa: st.passo === 'convenio' ? 'Ajuste do convênio da proposta' : 'Dados adicionais do imóvel e nova data de assinatura', respostas: e.respostas || [], dados: e.dados || null, ...(String(st.passo).startsWith('sictd') ? { itens: e.itens || [] } : {}) };
+      return { tipo: 'proposta', passo: st.passo, leadId: id, leadName: l!.name, numero: st.escolhida, salvar: e.salvar === true, alterarEtapa: e.alterarEtapa === true, obsEtapa: st.passo === 'convenio' ? 'Ajuste do convênio da proposta' : st.passo === 'dadosParticipantes' ? 'Ajuste dos dados dos participantes (conta do beneficiário do crédito)' : 'Dados adicionais do imóvel e nova data de assinatura', respostas: e.respostas || [], dados: e.dados || null, ...(String(st.passo).startsWith('sictd') ? { itens: e.itens || [] } : {}) };
     }
     if (st.passo === 'documentos') {
       const dc = st.documentos || {};
@@ -786,6 +786,8 @@ export async function pedirEtapaSiopi(accountId: string, leadId: string, por: st
     if (typeof r === 'string') return r;
     if (e.salvar && !r.dados.pessoas.some((p: any) => p.debito)) return `Sem a conta CAIXA do comprador pro débito — ${r.resumo.find((x) => /conta/i.test(x)) || 'abra a conta no Caixa Aqui primeiro'}`;
     e.dados = r.dados; e.resumo = r.resumo;
+    // Proposta "Negociada" recusa o "Alterar" do participante (14/12, Windson): gravando, a extensão volta pra "Em Negociação"; os Valores de depois a levam de volta.
+    e.alterarEtapa = e.salvar === true;
     await note(leadId, `🏠 SIOPI — proposta ${st.escolhida}: dados dos participantes na fila (${por}, ${e.salvar ? 'GRAVAR' : 'só conferir'}):\n${r.resumo.join('\n')}`);
   }
   await salvarP(leadId, (x) => { x.status = 'FILA'; x.passo = passo; x.pedidoEm = new Date().toISOString(); x.por = por; x.tentativas = 0; x[passo] = e; delete x.inicio; });
