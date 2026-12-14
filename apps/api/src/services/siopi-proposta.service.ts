@@ -513,7 +513,7 @@ async function reportEtapa0812(accountId: string, leadId: string, leadName: stri
     txt = `Dados dos participantes ${r.salvo ? 'GRAVADOS' : 'preenchidos (sem gravar)'}:\n${fs.map((y) => `• ${y.nome} (${y.papel}): ${Object.entries(y.campos || {}).map(([k, v]) => `${k} ${v}`).join('; ') || '—'}${(y.pendentes || []).length ? `\n   ⚠️ ${y.pendentes.join('; ')}` : ''}${(y.vazios || []).length ? `\n   campos obrigatórios vazios: ${y.vazios.join(', ')}` : ''}${y.salvo ? ' ✅ gravado' : ''}`).join('\n')}${av}`;
   }
   else if (b.passo === 'financiamentosAtivos') { curto = r.salvo ? 'Financiamentos Ativos pesquisados' : r.naoFeita ? 'Financiamentos Ativos: pesquisa ainda não feita' : 'Financiamentos Ativos lidos'; txt = `${curto}.${av}${tela?.texto ? `\n\n${tela.texto.slice(0, 2500)}` : ''}`; }
-  else if (b.passo === 'pesquisaCadastral') { curto = r.salvo ? 'pesquisa cadastral automática feita' : 'pesquisa cadastral lida (nada feito)'; txt = `${curto}.${av}${tela?.texto ? `\n\n${tela.texto.slice(0, 2500)}` : ''}`; }
+  else if (b.passo === 'pesquisaCadastral') { curto = r.salvo ? `pesquisa cadastral automática feita${(r.incompletas || []).length ? ` — mas ainda "Incompleta": ${(r.incompletas as string[]).join(' | ')}` : ''}` : 'pesquisa cadastral lida (nada feito)'; txt = `${curto}.${av}${tela?.texto ? `\n\n${tela.texto.slice(0, 2500)}` : ''}`; }
   else if (b.passo === 'pesquisaManual') {
     const f = (r.feito || {}) as { linhas?: any[]; pendentes?: string[] };
     curto = `pesquisa cadastral manual ${r.salvo ? 'GRAVADA' : 'preenchida, sem gravar'}${(f.pendentes || []).length ? ` — ${f.pendentes!.length} pendência(s)` : ''}`;
@@ -568,9 +568,19 @@ async function reportEtapa0812(accountId: string, leadId: string, leadName: stri
   }
   if (b.passo === 'checklist' && ok && x.passo === 'validacaoProposta' && x.pedidoEm === agora) txt = `${txt}\n\n🔁 Dossiê Digital incluído → Validação da Proposta (depois: encaminhar à conformidade, só com o OK do Fabio).`;
   if (b.passo === 'validacaoProposta' && ok) {
-    // Impeditivo = ícone ico-erro-x (legenda do SIOPI); o do parecer de conformidade e a própria legenda não contam (Windson 11/12).
+    // Ícone ico-erro-x (legenda do SIOPI: "impeditivo"); o do parecer de conformidade e a própria legenda não contam (Windson 11/12).
     const imp = (((b.resultado || {}).icones || []) as { img?: string; texto?: string }[]).filter((i) => /ico-erro-x/.test(String(i.img)) && !/parecer de conformidade|impeditivas para encaminhamento|^Item de verifica/i.test(String(i.texto || ''))).map((i) => String(i.texto || '').trim().slice(0, 160));
-    txt = `${txt}\n\n${imp.length ? `Antes de encaminhar à conformidade ("finalizar o SIOPI", Fabio 11/12), falta (impeditivo):\n${imp.map((y) => `• ${y}`).join('\n')}` : 'Sem impeditivos: pronta pra encaminhar à conformidade ("finalizar o SIOPI", Fabio 11/12) — só com o OK do Fabio.'}`;
+    // Fabio 14/12 (Windson): na prática o que TRAVA o encaminhamento é a RESERVA ORÇAMENTÁRIA (inexistente ou com valor divergente); a pesquisa cadastral
+    // (CADIN) é do roteiro e se faz antes. E-mail, conta no SICLI, cadastro no SICAQ etc. o SIOPI marca com o mesmo ícone, mas não travam.
+    const trava = imp.filter((y) => /reserva or[çc]ament|RESERVADO NO OR[ÇC]AMENTO/i.test(y));
+    const roteiro = imp.filter((y) => /Pesquisa Cadastral/i.test(y));
+    const resto = imp.filter((y) => !trava.includes(y) && !roteiro.includes(y));
+    const bl = (t: string, l: string[]) => (l.length ? `${t}\n${l.map((y) => `• ${y}`).join('\n')}` : '');
+    txt = `${txt}\n\n${[
+      trava.length ? bl('Trava o encaminhamento à conformidade ("finalizar o SIOPI", Fabio 11/12):', trava) : 'Reserva orçamentária OK — nada trava o encaminhamento à conformidade (só com o OK do Fabio).',
+      bl('Fazer antes (roteiro): pesquisa cadastral automática (CADIN) e a manual:', roteiro),
+      bl('O SIOPI também aponta (não trava, Fabio 14/12):', resto),
+    ].filter(Boolean).join('\n\n')}`;
   }
   await note(leadId, `🏠 SIOPI — proposta ${x.escolhida || ''} (${b.passo}): ${txt}`);
   // Checklist PENDENTE pelo "DOSSIE DIGITAL HABITACIONAL – Inexistente" (Fabio 11/12): falta CRIAR o Dossiê Digital. O CRM monta o PDF na pasta principal e confere na tela;
