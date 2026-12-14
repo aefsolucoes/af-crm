@@ -66,7 +66,7 @@ const OPERACAO: Regra[] = [
   { grupo: 'recursos próprios', re: /^DECLARACAO (DE )?ORIGEM/, categoria: '7130', tipo: '10178', noTipo: 'Declaração de origem de recursos próprios', soUltimo: true, opcional: true },
   { grupo: 'débito em conta', re: /^AUTORIZACAO (PARA |DE )?DEBITO/, categoria: '7132', tipo: '10180', noTipo: 'Autorização para débito em conta', soUltimo: true, opcional: true },
 ];
-const POR_QUE: Record<string, string> = { conta: 'a conta é aberta no Caixa Aqui', cartão: 'o cartão é contratado no Caixa Aqui', fgts: 'só com FGTS na compra', matrícula: 'a da vistoria já entra sozinha pela OS', 'certidão de ônus': 'a da vistoria já entra sozinha pela OS' };
+const POR_QUE: Record<string, string> = { conta: 'a conta é aberta no Caixa Aqui', cartão: 'o cartão é contratado no Caixa Aqui', fgts: 'só com FGTS na compra ou MCMV (DAMP OFF)', matrícula: 'a da vistoria já entra sozinha pela OS', 'certidão de ônus': 'a da vistoria já entra sozinha pela OS' };
 
 // O que NÃO é anexado nos Documentos da proposta, e por quê. A ordem importa: a primeira que casar vale.
 const NAO_VAI: { re: RegExp; pasta?: RegExp; oque: string; motivo: string }[] = [

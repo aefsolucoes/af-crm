@@ -68,7 +68,7 @@ export type RendaFc = { usar: string[]; semRenda: boolean; falta: string | null;
 /** Uma peça de DIRPF lida (declaração ou recibo) — conferirIr/regrasIr. */
 export type PecaIr = { arquivo: string; documento: 'declaracao' | 'recibo'; exercicio: string; retificadora: boolean; recibo: string | null; reciboAnterior: string | null; numero?: number | null };
 
-export function planoSictd(itens: ItemPlano[], pessoas: Pessoa[], o: { proponenteCpf: string; casados: string[]; fgts: boolean; hoje: string; pesquisas: (Arq & { cpf: string })[]; renda?: Record<string, RendaFc>; ir?: Record<string, { faltas: string[]; alertas: string[] }>; compoemRenda?: string[] }): Omit<ConferenciaSictd, 'at' | 'fgts'> {
+export function planoSictd(itens: ItemPlano[], pessoas: Pessoa[], o: { proponenteCpf: string; casados: string[]; fgts: boolean; dampOff?: boolean; hoje: string; pesquisas: (Arq & { cpf: string })[]; renda?: Record<string, RendaFc>; ir?: Record<string, { faltas: string[]; alertas: string[] }>; compoemRenda?: string[] }): Omit<ConferenciaSictd, 'at' | 'fgts'> {
   const out = new Map<string, ItemSictd>(); const faltando: string[] = []; const alertas: string[] = [];
   const nomeDe = (cpf: string) => pessoas.find((p) => p.cpf === cpf)?.nome || '';
   const por = (t: Tipo, cpf: string, arqs: Arq[], emissao: string | null, al: string[] = []) => {
@@ -138,7 +138,7 @@ export function planoSictd(itens: ItemPlano[], pessoas: Pessoa[], o: { proponent
   }
   if (!itens.some((i) => i.papel === 'COMPRADOR' && i.grupo === 'residência')) faltando.push('PROPONENTE: comprovante de residência');
   if (!itens.some((i) => i.grupo === 'mo30844')) faltando.push('PROPONENTE: MO30844 assinado');
-  if (o.fgts && !tem(T.pDamp)) faltando.push('PROPONENTE: DAMP FGTS preenchido (a compra usa FGTS)');
+  if (o.fgts && !tem(T.pDamp)) faltando.push(o.dampOff ? 'PROPONENTE: DAMP OFF (MCMV é recurso FGTS — o DAMP vai pro enquadramento mesmo sem saque do FGTS)' : 'PROPONENTE: DAMP FGTS preenchido (a compra usa FGTS)');
   // Comercial: quem tem proposta de conta/cartão assinada → a pesquisa cadastral dele.
   for (const cpf of contas) {
     const pq = o.pesquisas.filter((a) => a.cpf === cpf);
@@ -300,7 +300,10 @@ export async function conferirSictd(accountId: string, leadId: string, por: stri
   if (!prop) return 'Sem o proponente da proposta';
   const cc = require('./caixa-cadastro.service') as typeof import('./caixa-cadastro.service');
   const casados = cc.participantesDa(cf).filter((p: any) => /casad|uni[aã]o/i.test(String(p.estadoCivil || ''))).map((p: any) => String(p.cpf || '').replace(/\D/g, ''));
-  const fgts = String(st.valores?.dados?.fgts || '') === 'S';
+  // Fabio 14/12 (Windson, NPMCMV): MCMV é recurso FGTS — o DAMP vai sempre, pro enquadramento; sem saque do FGTS na compra é o "DAMP OFF".
+  const usaFgts = String(st.valores?.dados?.fgts || '') === 'S';
+  const mcmv = /MCMV/i.test(`${st.complementar?.feito?.apolice || ''} ${st.sictdDocs?.dados?.modalidade || ''} ${st.sictd?.dados?.modalidade || ''}`);
+  const fgts = usaFgts || mcmv;
   const plano = await montarPlano(accountId, cf, st.documentos?.emissoes || {}, ['conta', 'cartão', 'matrícula', 'certidão de ônus', ...(fgts ? ['fgts'] : [])]);
   // Pesquisa cadastral: não tem regra no plano do SIOPI — acha pelo nome do arquivo ("PESQUISA CADASTRAL ROSA MARY.pdf") e o dono pelo nome.
   const { extractFolderId } = await import('./google.service');
@@ -329,7 +332,7 @@ export async function conferirSictd(accountId: string, leadId: string, por: stri
     // Compõe renda = a FC (ou a ficha do card) tem renda dele.
     if ((renda[p.cpf] && !renda[p.cpf].semRenda) || ficha) compoemRenda.push(p.cpf);
   }));
-  const r = planoSictd(plano.itens, pessoas, { proponenteCpf: prop.cpf, casados, fgts, hoje, pesquisas, renda, ir: irCheck, compoemRenda });
+  const r = planoSictd(plano.itens, pessoas, { proponenteCpf: prop.cpf, casados, fgts, dampOff: mcmv && !usaFgts, hoje, pesquisas, renda, ir: irCheck, compoemRenda });
   const conf: ConferenciaSictd = { at: new Date().toISOString(), ...r, fgts };
   await prisma.$executeRaw`UPDATE "Lead" SET "customFields" = jsonb_set(COALESCE("customFields", '{}'::jsonb), '{_siopiProposta,sictdConferencia}', ${JSON.stringify(conf)}::jsonb, true) WHERE id = ${leadId}`;
   await prisma.note.create({ data: { leadId, type: 'COMMENT', content: `🏠 SICTD — conferência dos documentos no Drive (${por}):\n${textoSictd(conf)}` } }).catch(() => {});
