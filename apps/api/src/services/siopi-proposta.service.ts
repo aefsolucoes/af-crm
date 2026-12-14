@@ -702,7 +702,7 @@ export async function dadosDosParticipantes(accountId: string, cf: Cf, st: Cf, f
 }
 
 /** Pede uma etapa de um passo só. Dados adicionais: as duas respostas são da EQUIPE; `novaData` refaz a data da assinatura e os Valores depois. Erro em texto. */
-export async function pedirEtapaSiopi(accountId: string, leadId: string, por: string, passo: string, d: { porId?: string; salvar?: boolean; alterarEtapa?: boolean; pendenciaJudicial?: string; imovelFinanciado?: string; novaData?: boolean; fgts3?: Record<string, string>; convenio?: { codigo?: string; empresa?: string; ler?: string; trocar?: boolean; excluir?: boolean }; via?: string; abrir?: boolean; confirmar?: boolean; destino?: string; motivo?: string; atestos?: boolean; observacao?: string } = {}): Promise<string | null> {
+export async function pedirEtapaSiopi(accountId: string, leadId: string, por: string, passo: string, d: { porId?: string; salvar?: boolean; alterarEtapa?: boolean; pendenciaJudicial?: string; imovelFinanciado?: string; novaData?: boolean; fgts3?: Record<string, string>; convenio?: { codigo?: string; empresa?: string; ler?: string; trocar?: boolean; excluir?: boolean }; via?: string; abrir?: boolean; confirmar?: boolean; destino?: string; motivo?: string; atestos?: boolean; observacao?: string; modalidade?: string } = {}): Promise<string | null> {
   if (!ETAPAS_SIMPLES.includes(passo)) return 'Etapa desconhecida';
   const l = await prisma.lead.findFirst({ where: { id: leadId, accountId }, select: { customFields: true } });
   if (!l) return 'Lead não encontrado';
@@ -744,12 +744,13 @@ export async function pedirEtapaSiopi(accountId: string, leadId: string, por: st
     const valorCentavos = Number.isFinite(vNum) && vNum > 0 ? String(Math.round(vNum * 100)) : '';
     if (passo === 'sictdDocs' && !valorCentavos) return 'Sem o valor da operação da proposta (rode os Valores no SIOPI antes)';
     const novo = /Residencial Novo|Im[óo]vel Novo/i.test(JSON.stringify(st.imovel || {})) ? 'sim' : 'não';
-    e.dados = { convenio: '77001-9', processo: 'Dossiê CCA - Habitacional', modalidade: 'Carta de Crédito SBPE', cpf, nome: quem?.nome || prop?.nome || '', contrato,
+    // Modalidade do SICTD: SBPE por padrão; MCMV/FGTS/FS (Windson 14/12, NPMCMV - FS) vem da equipe (`modalidade`, o texto da opção na tela).
+    e.dados = { convenio: '77001-9', processo: 'Dossiê CCA - Habitacional', modalidade: String(d.modalidade || '').trim() || 'Carta de Crédito SBPE', cpf, nome: quem?.nome || prop?.nome || '', contrato,
       cliente: { agencia, propostaComercial: conf.propostaComercial, feirao: 'Não', valor, valorCentavos, imovelNovo: novo } };
     e.porId = d.porId || null;
     e.itens = conf.itens.map((i) => ({ chave: i.chave, categoria: i.categoria, nome: i.nome, quem: i.quem, arquivos: i.arquivos.length }));
     if (e.salvar && passo === 'sictdDocs') await note(leadId, `🏠 SICTD — proposta ${st.escolhida}: Dados do Cliente + ${e.itens.length} tipos de documento → anexar e SALVAR O DOSSIÊ (Fabio 10/12) — ${por}.`);
-    else if (e.salvar) await note(leadId, `🏠 SICTD — proposta ${st.escolhida}: criar o dossiê (Dossiê CCA - Habitacional / Carta de Crédito SBPE, proponente ${String(e.dados.nome).split(' ')[0] || '?'} CPF final ${cpf.slice(-2)}, contrato ${contrato}) — ${por}.`);
+    else if (e.salvar) await note(leadId, `🏠 SICTD — proposta ${st.escolhida}: criar o dossiê (Dossiê CCA - Habitacional / ${e.dados.modalidade}, proponente ${String(e.dados.nome).split(' ')[0] || '?'} CPF final ${cpf.slice(-2)}, contrato ${contrato}) — ${por}.`);
   }
   // "Atualizar Avaliação de Risco" no participante (Fabio 11/12, Marcos: "pode usar a existente, só atualiza a avaliação de risco nessa proposta lá em participante"):
   // a proposta do SIOPI ficou presa à avaliação de 12/11 (cancelada) e a válida é a de 24/11. Sem `salvar` só abre o detalhe do proponente e mapeia; com `salvar` clica.
