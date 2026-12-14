@@ -147,9 +147,21 @@ async function irDosCompradores(accountId: string, cf: Cf, hoje: Date): Promise<
     let exercicio = 0;
     for (const a of arqs.filter((f) => /pdf/i.test(f.mimeType))) {
       try {
-        const pecas = lerIrpfReceita(await paginasDoPdf(await downloadDriveFile(accountId, a.id, 'application/pdf')));
-        for (const pc of pecas) if ((!pc.cpf || so(pc.cpf) === p.cpf) && Number(pc.exercicio) > exercicio) exercicio = Number(pc.exercicio);
+        const pags = await paginasDoPdf(await downloadDriveFile(accountId, a.id, 'application/pdf'));
+        for (const pc of lerIrpfReceita(pags)) if ((!pc.cpf || so(pc.cpf) === p.cpf) && Number(pc.exercicio) > exercicio) exercicio = Number(pc.exercicio);
+        // Fora do formato que o leitor da Receita reconhece: o "EXERCÍCIO 2026" escrito no PDF.
+        const m = /EXERC[ÍI]CIO\s*(?:DE\s*)?(20\d{2})/i.exec(pags.join(' '));
+        if (!exercicio && m) exercicio = Number(m[1]);
       } catch { /* outro arquivo */ }
+    }
+    // Sem texto no PDF (foto/scan): a leitura do documento pelo CRM (_docReview: "declaração ORIGINAL do exercício 2026 (ano-calendário 2025)").
+    if (!exercicio) {
+      const [primeiro, ...resto] = norm(p.nome).split(' ');
+      for (const r of Object.values((cf._docReview || {}) as Cf) as Cf[]) {
+        if (!r || !/IMPOSTO|IRPF|DIRPF/.test(norm(r.tipo)) || (r.titular && !(norm(r.titular).includes(primeiro) && norm(r.titular).includes(resto[resto.length - 1] || primeiro)))) continue;
+        const m = /exerc[íi]cio\s*(?:de\s*)?(20\d{2})/i.exec(String(r.observacao || ''));
+        if (m && Number(m[1]) > exercicio) exercicio = Number(m[1]);
+      }
     }
     out[p.cpf] = exercicio
       ? { isento: false, anoBase: String(exercicio - 1), exercicio: String(exercicio) }

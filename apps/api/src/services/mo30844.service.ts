@@ -114,7 +114,7 @@ export async function docxParaPdf(accountId: string, docx: Buffer, nome: string)
   const drive = await getDrive(accountId);
   let tmp: string | undefined;
   try {
-    const c = await drive.files.create({ requestBody: { name: `__mo30844_tmp_${Date.now()}_${nome}`, mimeType: 'application/vnd.google-apps.document' }, media: { mimeType: DOCX, body: Readable.from(docx) }, fields: 'id', supportsAllDrives: true });
+    const c = await drive.files.create({ requestBody: { name: nome.replace(/\.pdf$/i, ''), mimeType: 'application/vnd.google-apps.document' }, media: { mimeType: DOCX, body: Readable.from(docx) }, fields: 'id', supportsAllDrives: true });
     tmp = c.data.id || undefined;
     if (!tmp) throw new Error('o Drive não converteu o Word');
     const pdf = await drive.files.export({ fileId: tmp, mimeType: 'application/pdf' }, { responseType: 'arraybuffer' });
