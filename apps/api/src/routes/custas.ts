@@ -1,9 +1,13 @@
 import { Router, Response } from 'express';
 import { prisma } from '../lib/prisma';
 import { authMiddleware, AuthRequest } from '../middleware/auth';
+import { leadDaContaParam } from '../middleware/lead-da-conta';
 
 const router = Router();
 router.use(authMiddleware);
+
+// Segurança (14/12): toda rota /:leadId daqui só anda se o card for da conta de quem pede (antes ia pelo id cru).
+router.param('leadId', leadDaContaParam);
 
 // Botão "Custas" da conversa (Fabio 16/11): estimativa de ITBI + registro do Financiamento Habitacional, com a mensagem pronta pro campo de texto (a equipe revisa e envia).
 // A pesquisa leva 1–2 min (passa do tempo do proxy): o POST começa e devolve na hora; a tela consulta GET /fh/:leadId/resultado.

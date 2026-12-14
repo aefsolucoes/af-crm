@@ -1,5 +1,6 @@
 import { Router, Response } from 'express';
 import { authMiddleware, AuthRequest } from '../middleware/auth';
+import { leadDaContaParam, leadEhDaConta } from '../middleware/lead-da-conta';
 import { prisma } from '../lib/prisma';
 import { requirePermission } from '../middleware/permission';
 import { solicitarVistoriaCaixa, enviarOsVistoriaCaixa, emitirTaxaVistoriaCaixa, estadoVistoriaCaixa, proximaVistoriaCaixa, gravarVistoriaCaixa, certidaoDaVistoria, boletoAberto, gravarBoletoVistoria } from '../services/vistoria-caixa.service';
@@ -7,6 +8,9 @@ import { solicitarVistoriaCaixa, enviarOsVistoriaCaixa, emitirTaxaVistoriaCaixa,
 // Vistoria da CAIXA pelo SIOPI (Fabio 06/11) — botões do bloco CAIXA do card + fila da extensão "SIOPI (A&F)".
 const router = Router();
 router.use(authMiddleware);
+
+// Segurança (14/12): toda rota /:leadId daqui só anda se o card for da conta de quem pede (antes ia pelo id cru).
+router.param('leadId', leadDaContaParam);
 
 const quem = async (req: AuthRequest) => ({ id: req.user!.id, nome: (await prisma.user.findUnique({ where: { id: req.user!.id }, select: { name: true } }))?.name || 'equipe' });
 
@@ -23,6 +27,8 @@ router.post('/log', async (req: AuthRequest, res: Response) => {
 // Extensão: abriu uma aba de boleto do SIOPI (mantemTaxaCobrancaBancaria.do?method=exibirGerarBoleto&nuSqnclTituloCobranca=N) → liga ao card que espera a taxa.
 router.post('/boleto-aberto', async (req: AuthRequest, res: Response) => {
   try {
+    // Segurança (14/12): o leadId do corpo também tem que ser da conta (gravava o boleto no card de outra empresa).
+    if (req.body?.leadId && !(await leadEhDaConta(req.body.leadId, req.user!.accountId))) return res.status(404).json({ error: 'Card não encontrado' });
     const r = await boletoAberto(req.user!.accountId, String(req.body?.titulo || ''), req.body?.leadId || null, req.body?.valor ? String(req.body.valor).slice(0, 30) : null);
     if ('erro' in r) return res.status(409).json({ error: r.erro });
     res.json({ ok: true, leadId: r.leadId });

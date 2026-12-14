@@ -9,6 +9,17 @@ import { ensureDefaultDepartments, getScopeDepartmentIds, resolveCreateDepartmen
 const router = Router();
 router.use(authMiddleware);
 
+// Segurança (14/12): toda rota /:id daqui só anda se o funil for da conta de quem pede — reordenar/renomear etapa iam só pelo id do funil.
+router.param('id', async (req: AuthRequest, res: Response, next, id: string) => {
+  try {
+    const dono = await prisma.pipeline.findFirst({ where: { id, accountId: req.user!.accountId }, select: { id: true } });
+    if (!dono) return res.status(404).json({ error: 'Funil não encontrado' });
+    next();
+  } catch {
+    res.status(500).json({ error: 'Erro ao conferir o funil' });
+  }
+});
+
 const pipelineSchema = z.object({
   name: z.string().min(1),
   stages: z.array(z.object({ name: z.string(), color: z.string().optional(), order: z.number() })).optional(),

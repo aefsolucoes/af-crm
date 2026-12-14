@@ -1,10 +1,14 @@
 import express, { Router, Response } from 'express';
 import { authMiddleware, AuthRequest } from '../middleware/auth';
+import { leadDaContaParam } from '../middleware/lead-da-conta';
 import { previewItbi, pedirItbi, confirmarEnvioItbi, cancelarItbi, claimItbi, anexoItbi, reportItbi, guiaItbi } from '../services/itbi.service';
 
 /** ITBI do DF pela DEITBI (Receita DF) — ver itbi.service.ts. A extensão "ITBI DF" entra com o login normal do CRM. */
 const router = Router();
 router.use(authMiddleware);
+
+// Segurança (14/12): toda rota /:leadId daqui só anda se o card for da conta de quem pede (antes ia pelo id cru).
+router.param('leadId', leadDaContaParam);
 
 const io = (req: AuthRequest) => (req as any).app.get('io');
 const fail = (res: Response, err: any, fallback: string, code = 500) => res.status(code).json({ error: err?.message || fallback });
