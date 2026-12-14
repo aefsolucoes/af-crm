@@ -618,6 +618,11 @@ router.post('/read', async (req: AuthRequest, res: Response) => {
 
 router.post('/', validate(messageSchema), async (req: AuthRequest, res: Response) => {
   try {
+    // Segurança (14/12): mensagem do cliente (INBOUND) só nasce pelo canal (webhook/QR), nunca por usuário — dava pra forjar "o cliente disse" e
+    // disparar a IA. E o card tem que ser da conta de quem manda.
+    if (req.body.direction !== 'OUTBOUND') return res.status(403).json({ error: 'Só é possível enviar mensagens.' });
+    const doCard = await prisma.lead.findFirst({ where: { id: String(req.body.leadId || ''), accountId: req.user!.accountId }, select: { id: true } });
+    if (!doCard) return res.status(404).json({ error: 'Card não encontrado' });
     // Enviar mensagem exige permissão "responder no Inbox".
     if (req.body.direction === 'OUTBOUND') {
       const perms = await loadPerms(req);

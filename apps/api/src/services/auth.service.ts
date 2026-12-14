@@ -102,7 +102,7 @@ export async function verifyLoginCodeService(email: string, code: string) {
  *  acesso emitido reflete o estado atual, e como ele dura só 1h, qualquer
  *  mudança "pega" no máximo na próxima hora, sem precisar relogar. */
 export async function refreshService(token: string) {
-  const payload = jwt.verify(token, process.env.JWT_REFRESH_SECRET!) as {
+  const payload = jwt.verify(token, process.env.JWT_REFRESH_SECRET!, { algorithms: ['HS256'] }) as {
     id: string;
     accountId: string;
     role: string;

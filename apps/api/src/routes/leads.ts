@@ -43,6 +43,18 @@ router.use(async (req: AuthRequest, res: Response, next) => {
 // Botão "Reverter" (Fabio 19/10): guarda o "antes" de cada ação humana no card — ver lead-change.service.ts.
 router.use(trackLeadChanges);
 
+// Auditoria de segurança (Fabio 14/12, antes de abrir o CRM pra parceiros): toda rota /:id daqui só anda se o card for DA CONTA de quem pede.
+// Antes, PUT /:id, PATCH /:id/stage e DELETE /:id gravavam/apagavam pelo id cru — usuário de uma empresa mexia no card da outra sabendo o id.
+router.param('id', async (req: AuthRequest, res: Response, next, id: string) => {
+  try {
+    const dono = await prisma.lead.findFirst({ where: { id, accountId: req.user!.accountId }, select: { id: true } });
+    if (!dono) return res.status(404).json({ error: 'Card não encontrado' });
+    next();
+  } catch {
+    res.status(500).json({ error: 'Erro ao conferir o card' });
+  }
+});
+
 
 /** Converte um valor de campo do cadastro (customFields) para número. Aceita
  *  tanto o formato "puro" já normalizado pelo front ("500000") quanto, por

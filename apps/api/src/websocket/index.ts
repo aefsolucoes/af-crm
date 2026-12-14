@@ -1,6 +1,7 @@
 import { Server as HttpServer } from 'http';
 import { Server, Socket } from 'socket.io';
 import jwt from 'jsonwebtoken';
+import { prisma } from '../lib/prisma';
 
 interface SocketAuthPayload {
   id: string;
@@ -28,7 +29,7 @@ export function setupWebSocket(httpServer: HttpServer) {
     const token = socket.handshake.auth?.token as string | undefined;
     if (!token) return next(new Error('Token não fornecido'));
     try {
-      const payload = jwt.verify(token, process.env.JWT_SECRET!) as SocketAuthPayload;
+      const payload = jwt.verify(token, process.env.JWT_SECRET!, { algorithms: ['HS256'] }) as SocketAuthPayload;
       socket.data.user = payload;
       next();
     } catch {
@@ -46,10 +47,12 @@ export function setupWebSocket(httpServer: HttpServer) {
     socket.join(`account_${user.accountId}`);
     socket.join(`user_${user.id}`);
 
-    // Sala de lead específico (para o chat aberto) — mantém como estava,
-    // não precisa de dono provado (só filtra o que aquela aba recebe).
-    socket.on('join_lead', (leadId: string) => {
-      socket.join(`lead:${leadId}`);
+    // Sala de lead específico (para o chat aberto). Segurança (14/12): só entra se o card for da conta do token — a sala recebe o texto das
+    // mensagens (new_message), e qualquer usuário logado entrava na conversa de outra empresa sabendo o id.
+    socket.on('join_lead', async (leadId: string) => {
+      if (typeof leadId !== 'string' || !leadId || leadId.length > 64) return;
+      const dono = await prisma.lead.findFirst({ where: { id: leadId, accountId: user.accountId }, select: { id: true } }).catch(() => null);
+      if (dono) socket.join(`lead:${leadId}`);
     });
 
     socket.on('leave_lead', (leadId: string) => {

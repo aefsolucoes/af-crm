@@ -58,6 +58,19 @@ async function canManageUsers(req: AuthRequest) {
   return perms.users;
 }
 
+/** Papel de quem pede, lido do banco (o do token pode estar até 1h atrasado). */
+async function souAdmin(req: AuthRequest) {
+  const u = await prisma.user.findUnique({ where: { id: req.user!.id }, select: { role: true } }).catch(() => null);
+  return u?.role === 'ADMIN';
+}
+
+/** JSON com chaves em ordem — pra comparar permissões sem depender da ordem. */
+function jsonOrdenado(v: unknown): string {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return JSON.stringify(v ?? null);
+  const o = v as Record<string, unknown>;
+  return JSON.stringify(Object.keys(o).sort().map((k) => [k, o[k]]));
+}
+
 // GET /api/users — lista usuários da conta
 router.get('/', async (req: AuthRequest, res: Response) => {
   try {
@@ -82,6 +95,10 @@ router.post('/', async (req: AuthRequest, res: Response) => {
     const { name, email, password, role, whatsAppNumberIds, departmentIds } = req.body as {
       name?: string; email?: string; password?: string; role?: string; whatsAppNumberIds?: unknown; departmentIds?: unknown;
     };
+    // Segurança (14/12): só administrador cria administrador — gerente com "Gerenciar equipe" criava um ADMIN e entrava com ele.
+    if (role === 'ADMIN' && !(await souAdmin(req))) {
+      return res.status(403).json({ error: 'Só um administrador pode criar outro administrador' });
+    }
 
     const cleanName = (name || '').trim();
     const cleanEmail = (email || '').trim().toLowerCase();
@@ -134,6 +151,18 @@ router.patch('/:id', async (req: AuthRequest, res: Response) => {
     const { name, email, password, role, whatsAppNumberIds, departmentIds, assistantProjectUrl } = req.body as {
       name?: string; email?: string; password?: string; role?: string; whatsAppNumberIds?: unknown; departmentIds?: unknown; assistantProjectUrl?: string | null;
     };
+    // Segurança (14/12): quem não é administrador (gerente com "Gerenciar equipe") não mexe em administrador — trocar e-mail/senha do admin era
+    // tomar a conta dele —, não dá o papel de administrador a ninguém e não muda o próprio papel nem as próprias permissões.
+    if (!(await souAdmin(req))) {
+      if (target.role === 'ADMIN') return res.status(403).json({ error: 'Só um administrador pode alterar outro administrador' });
+      if (role === 'ADMIN') return res.status(403).json({ error: 'Só um administrador pode dar o papel de administrador' });
+      if (target.id === req.user!.id) {
+        const mudaPapel = role !== undefined && role !== target.role;
+        const mudaPerms = 'permissions' in (req.body as object)
+          && jsonOrdenado(sanitizePermissions((req.body as { permissions?: unknown }).permissions)) !== jsonOrdenado(target.permissions);
+        if (mudaPapel || mudaPerms) return res.status(403).json({ error: 'Você não pode mudar o seu próprio papel nem as suas permissões' });
+      }
+    }
     const data: Record<string, unknown> = {};
 
     if (name !== undefined) {
@@ -202,6 +231,7 @@ router.delete('/:id', async (req: AuthRequest, res: Response) => {
     const accountId = req.user!.accountId;
     const target = await prisma.user.findFirst({ where: { id: req.params.id, accountId } });
     if (!target) return res.status(404).json({ error: 'Usuário não encontrado' });
+    if (target.role === 'ADMIN' && !(await souAdmin(req))) return res.status(403).json({ error: 'Só um administrador pode excluir outro administrador' });
 
     if (target.role === 'ADMIN') {
       const admins = await prisma.user.count({ where: { accountId, role: 'ADMIN' } });

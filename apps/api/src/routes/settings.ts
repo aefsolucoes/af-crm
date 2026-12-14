@@ -4,6 +4,7 @@ import crypto from 'crypto';
 import { PrismaClient } from '@prisma/client';
 import { prisma } from '../lib/prisma';
 import { authMiddleware, AuthRequest } from '../middleware/auth';
+import { loadPerms } from '../middleware/permission';
 import { validate } from '../middleware/validate';
 import { getWhatsAppConfig, saveWhatsAppConfig, listMetaTemplates, createMetaTemplate, deleteMetaTemplate } from '../services/whatsapp.service';
 import { createCallPermissionTemplate, findCallPermissionTemplate } from '../services/whatsapp-calling.service';
@@ -23,6 +24,24 @@ function readDeptBody(req: AuthRequest): string | null {
 const router = Router();
 router.use(authMiddleware);
 
+// Auditoria de segurança (Fabio 14/12, antes de abrir o CRM pra parceiros): o router só tinha o authMiddleware — qualquer usuário logado (até AGENT, que não tem
+// "settings") trocava o token do WhatsApp oficial, lia a chave do formulário do site etc. Só o front escondia a tela. Agora:
+// - leituras que a Inbox/Templates/Automações usam ficam abertas (o GET /whatsapp esconde o verifyToken de quem não tem "settings");
+// - criar/apagar template de mensagem pede "templates";
+// - todo o resto (gravar o número, registrar, assinar WABA, chave do site, Meta leads, teste) pede "settings".
+const LEITURA_LIVRE = new Set(['/whatsapp', '/whatsapp/alert', '/whatsapp/templates', '/empresa', '/whatsapp/call-permission-template']);
+router.use(async (req: AuthRequest, res: Response, next) => {
+  if (req.method === 'GET' && LEITURA_LIVRE.has(req.path)) return next();
+  const chave = req.path.startsWith('/whatsapp/templates') ? 'templates' : 'settings';
+  try {
+    const perms = await loadPerms(req);
+    if (!perms[chave]) return res.status(403).json({ error: 'Você não tem permissão para alterar as configurações.' });
+    next();
+  } catch {
+    res.status(500).json({ error: 'Erro ao verificar permissão' });
+  }
+});
+
 const whatsappSchema = z.object({
   phoneNumberId: z.string().min(1),
   accessToken: z.string().min(1),
@@ -37,11 +56,12 @@ router.get('/whatsapp', async (req: AuthRequest, res: Response) => {
     const config = await getWhatsAppConfig(req.user!.accountId, readDeptQuery(req));
     if (!config) return res.json(null);
 
-    // Mask token for security
+    // Mask token for security — o verifyToken só pra quem tem "settings" (a Inbox só usa o "active").
+    const podeVer = (await loadPerms(req)).settings;
     res.json({
       phoneNumberId: config.phoneNumberId,
-      accessToken: config.accessToken.slice(0, 8) + '••••••••••••••••',
-      verifyToken: config.verifyToken,
+      accessToken: podeVer ? config.accessToken.slice(0, 8) + '••••••••••••••••' : '',
+      verifyToken: podeVer ? config.verifyToken : '',
       active: config.active,
       departmentId: config.departmentId,
       webhookUrl: `${process.env.PUBLIC_API_URL || 'https://af-crm-production.up.railway.app'}/api/webhooks/whatsapp`,

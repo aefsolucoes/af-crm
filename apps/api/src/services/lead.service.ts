@@ -97,6 +97,7 @@ export async function updateLead(id: string, accountId: string, data: Partial<{
   // A IA NÃO desliga mais no Perdido (Fabio 08/10: "não desliga a IA em
   // nenhum momento, apenas se alguém responder direto") — só a estrela sai.
   const deactivatingAi = data.status === 'LOST';
+  await leadDaConta(id, accountId);
   const lead = await prisma.lead.update({
     where: { id },
     data: {
@@ -125,6 +126,7 @@ export async function updateLeadStage(id: string, accountId: string, stageId: st
     select: { pipelineId: true, name: true },
   });
   if (!stage) throw new Error('Estágio não encontrado nesta conta');
+  await leadDaConta(id, accountId);
 
   // Entrou em Aguardando Documentação: IA ligada (Fabio 28/10). A automação "Ativar IA ao entrar em Aguardando Documentação" só roda quando a equipe
   // move o card pela tela; o aviso de aprovação, a IA e os fluxos do CRM movem por aqui — e o card chegava com a IA desligada. STOP TOTAL não religa.
@@ -217,7 +219,14 @@ export async function mergeLeadsBySameContact(accountId: string): Promise<{ merg
 }
 
 export async function deleteLead(id: string, accountId: string) {
+  await leadDaConta(id, accountId);
   return prisma.lead.delete({ where: { id } });
+}
+
+/** Segurança (14/12): o card tem que ser da conta — update/etapa/exclusão pelo id cru deixavam uma empresa mexer no card da outra. */
+async function leadDaConta(id: string, accountId: string) {
+  const dono = await prisma.lead.findFirst({ where: { id, accountId }, select: { id: true } });
+  if (!dono) throw new Error('Card não encontrado nesta conta');
 }
 
 /** true se "nome" não é um nome de verdade — é só o telefone (fallback usado

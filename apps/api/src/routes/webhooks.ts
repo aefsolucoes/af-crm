@@ -1,4 +1,5 @@
 import { Router, Request, Response } from 'express';
+import crypto from 'crypto';
 import { PrismaClient } from '@prisma/client';
 import { prisma } from '../lib/prisma';
 import { processIncomingWhatsApp, processWhatsAppStatus } from '../services/whatsapp.service';
@@ -64,8 +65,32 @@ router.get('/whatsapp', async (req: Request, res: Response) => {
   return res.status(403).end();
 });
 
+// Assinatura da Meta (auditoria de segurança, Fabio 14/12): sem isso qualquer um na internet fazia POST aqui com o phone_number_id e injetava
+// mensagens "do cliente" (a IA respondia, o card andava). A Meta assina o corpo com o App Secret (X-Hub-Signature-256 = sha256=HMAC).
+// META_APP_SECRET no Railway (pode ter mais de um, separados por vírgula). Sem a variável, ainda aceita (não derruba o recebimento) e avisa no log.
+let avisoSemSegredo = 0;
+function assinaturaMetaOk(req: Request): boolean {
+  const segredos = String(process.env.META_APP_SECRET || '').split(',').map((s) => s.trim()).filter(Boolean);
+  if (!segredos.length) {
+    if (Date.now() - avisoSemSegredo > 3_600_000) { avisoSemSegredo = Date.now(); console.warn('[WhatsApp] META_APP_SECRET não configurado: webhook aceito SEM conferir a assinatura da Meta.'); }
+    return true;
+  }
+  const raw = (req as any).rawBody as Buffer | undefined;
+  const veio = String(req.headers['x-hub-signature-256'] || '');
+  if (!raw || !veio.startsWith('sha256=')) return false;
+  const recebido = Buffer.from(veio.slice(7), 'hex');
+  return segredos.some((s) => {
+    const esperado = crypto.createHmac('sha256', s).update(raw).digest();
+    return esperado.length === recebido.length && crypto.timingSafeEqual(esperado, recebido);
+  });
+}
+
 // WhatsApp Cloud API webhook — receive messages
 router.post('/whatsapp', async (req: Request, res: Response) => {
+  if (!assinaturaMetaOk(req)) {
+    console.warn('[WhatsApp] Webhook com assinatura inválida — ignorado.');
+    return res.status(401).end();
+  }
   // Always respond 200 immediately (Meta requires it)
   res.status(200).end();
 

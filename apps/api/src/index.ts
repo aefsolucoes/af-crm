@@ -94,7 +94,8 @@ app.use(cors({
   credentials: true,
 }));
 // Limite elevado para permitir envio de documentos/imagens em base64 pela Inbox
-app.use(express.json({ limit: '30mb' }));
+// verify: guarda o corpo cru do webhook do WhatsApp pra conferir a assinatura da Meta (X-Hub-Signature-256) — ver routes/webhooks.ts.
+app.use(express.json({ limit: '30mb', verify: (req, _res, buf) => { if ((req as any).originalUrl?.startsWith('/api/webhooks/whatsapp')) (req as any).rawBody = buf; } }));
 
 const io = setupWebSocket(httpServer);
 app.set('io', io);
