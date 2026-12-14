@@ -13,7 +13,7 @@ const DATA = /^\d{2}\/\d{2}\/\d{4}$/;
 
 export type Pessoa = { nome: string; cpf: string; papel: 'COMPRADOR' | 'VENDEDOR'; emissaoId?: string | null; casado?: boolean };
 /** `real` = nome do arquivo no Drive quando `name` foi trocado pelo do formulário que ele é (o organizador renomeia). `oque`/`quem` = lido DENTRO do arquivo. */
-export type ArqPlano = { id: string; name: string; mimeType: string; size: number; path: string; createdTime: string; real?: string; oque?: string; quem?: string; motivo?: string };
+export type ArqPlano = { id: string; name: string; mimeType: string; size: number; path: string; createdTime: string; real?: string; oque?: string; quem?: string; motivo?: string; outraVersao?: boolean };
 export type ItemPlano = { chave: string; cpf: string; pessoa: string; papel: string; categoria: string; tipo: string; noTipo: string; grupo: string; arquivos: { id: string; name: string; mimeType: string; size: number }[]; emissao: string | null; alertas: string[]; resultado?: string | null; erro?: string | null };
 /** O que é cada arquivo da pasta (Fabio 08/12: "grava o que é cada documento para o CRM"). SE_PEDIR = tem tipo no SIOPI, mas só entra com `opcionais`. */
 export type LinhaDoc = { id: string; arquivo: string; pasta: string; destino: 'VAI' | 'SE_PEDIR' | 'NAO_VAI' | 'NAO_SEI'; oque: string; quem: string; motivo?: string; chaves?: string[] };
@@ -138,12 +138,13 @@ export function planoDeDocumentos(arquivos: ArqPlano[], pessoas: Pessoa[], opcio
     const ps = !daPessoa ? [null] : deDois ? grupo : dono ? [dono] : grupo.length === 1 ? grupo : [];
     if (!ps.length) { lista.push({ ...linha, destino: 'NAO_SEI', oque: `${r.noTipo}, mas não sei de quem é`, quem: '' }); continue; }
     if (!FORMATO.test(a.mimeType)) { lista.push({ ...linha, destino: 'NAO_VAI', oque: r.noTipo, quem, motivo: 'o arquivo não é PDF, JPG nem PNG: converter' }); continue; }
-    const f = { id: a.id, name: linha.arquivo, mimeType: a.mimeType, size: a.size }; const chaves: string[] = [];
+    const f = { id: a.id, name: linha.arquivo, mimeType: a.mimeType, size: a.size, ...(a.outraVersao ? { outraVersao: true } : {}) }; const chaves: string[] = [];
     for (const p of ps) {
       const chave = `${p ? `${p.cpf.slice(0, 3)}${p.cpf.slice(9)}` : 'op'}-${r.tipo}`; chaves.push(chave);
       const ja = itens.find((x) => x.chave === chave);
       if (!ja) { itens.push({ chave, cpf: p?.cpf || '', pessoa: p?.nome || 'Operação', papel: p ? p.papel : 'OPERACAO', categoria: r.categoria, tipo: r.tipo, noTipo: r.noTipo, grupo: r.grupo, arquivos: [f], emissao: null, alertas: [] }); continue; }
-      if (!r.soUltimo) { ja.arquivos.push(f); continue; }
+      // Outra VERSÃO do mesmo formulário (FC com e sem PIS — Fabio 14/12) não é "a mais nova": vão as duas.
+      if (!r.soUltimo || f.outraVersao || ja.arquivos.some((x: any) => x.outraVersao)) { ja.arquivos.push(f); continue; }
       for (const v of lista.filter((l) => l.chaves?.includes(chave))) { v.destino = 'NAO_VAI'; v.motivo = 'tem uma mais nova na pasta'; delete v.chaves; }
       ja.arquivos = [f];
     }
@@ -223,6 +224,12 @@ async function reconhecerFormularios(accountId: string, cf: Cf, lista: ArqPlano[
       const p = q.chave === 'ficha' ? compradores.find((x) => x.cpf === q.cpf) : undefined;
       const por = compradores.filter((x) => assinou(assin, x));
       const precisam = q.chave === 'mo30844' ? compradores : p ? [p] : [];
+      // FC assinada de quem já tem a conferida, mas com OUTRO PIS (Windson 14/12: a ficha refeita só pra incluir o PIS): é outra versão, não cópia — vão as duas.
+      if (q.chave === 'ficha' && p && por.includes(p) && temGuardado('ficha', p)) {
+        const g = Object.entries(guardados).find(([k, v]) => k.split(':')[0] === 'ficha' && lista.some((x) => x.id === v?.arquivoId) && norm(v?.nome).includes(norm(p.nome)));
+        const gq = g && g[1].arquivoId !== a.id ? qualFormulario((await paginasDoPdf(await google.downloadDriveFile(accountId, String(g[1].arquivoId), 'application/pdf'))).join(' ')) : null;
+        if (gq && gq.chave === 'ficha' && (gq.pis || '') !== (q.pis || '')) return { ...a, real: a.name, path: ASSINADO, name: `FICHA CADASTRAL CAIXA - ${p.nome} - ${q.pis ? 'COM' : 'SEM'} PIS.pdf`, quem: curto(p), outraVersao: true };
+      }
       if (precisam.length && precisam.every((x) => por.includes(x)) && !temGuardado(q.chave, p)) return { ...a, real: a.name, path: ASSINADO, name: q.chave === 'ficha' ? `FICHA CADASTRAL CAIXA - ${p!.nome}.pdf` : 'MO30844 AUTORIZACAO FORMA DE PAGAMENTO CAIXA.pdf', quem: precisam.map(curto).join(' e ') };
       const todos = precisam.length > 0 && precisam.every((x) => por.includes(x));
       return { ...a, oque: `${TITULO[q.chave]} — ${!assin.length ? 'sem assinatura digital' : `assinatura de ${por.map(curto).join(' e ') || 'outra pessoa'}`}`, quem: p ? curto(p) : por.map(curto).join(' e '), motivo: temGuardado(q.chave, p) ? 'cópia; vale a que o CRM já conferiu' : precisam.length && !todos ? 'só vai com a assinatura de todos' : 'conta e cartão são no Caixa Aqui' };

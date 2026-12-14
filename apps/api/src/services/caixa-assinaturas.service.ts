@@ -206,13 +206,15 @@ export function assinou(assin: { cert: string }[], p: { nome?: string; cpf?: str
   return assin.filter((a) => (cpf.length === 11 && a.cert.includes(cpf)) || (nome.length > 8 && norm(a.cert).includes(nome))).length >= vezes;
 }
 /** Qual formulário é, pelo texto (sem espaços — o gov.br às vezes quebra as palavras). Pura. */
-export function qualFormulario(texto: string): { chave: string; cpf?: string } | null {
+export function qualFormulario(texto: string): { chave: string; cpf?: string; pis?: string } | null {
   const t = norm(texto).replace(/\s+/g, '');
   if (/AUTORIZACAODAFORMADEPAGAMENTO|30\.844/.test(t)) return { chave: 'mo30844' };
   if (/PROPOSTADEABERTURADECONTA/.test(t)) return { chave: 'conta' };
   if (/PROPOSTADECONTRATACAODECARTAODECREDITO/.test(t)) return { chave: 'cartao' };
   const cpf = (/CPFDOCLIENTE:?(\d{11})/.exec(t) || [])[1];
-  if (/DADOSCADASTRAIS/.test(t) && cpf) return { chave: 'ficha', cpf };
+  // PIS/NIS da ficha (Fabio 14/12, Windson: a FC refeita só pra incluir o PIS é OUTRA versão — vão as duas assinadas no SICTD).
+  const pis = (/PIS\/?NIS:?(\d{11})/.exec(t) || [])[1];
+  if (/DADOSCADASTRAIS/.test(t) && cpf) return { chave: 'ficha', cpf, ...(pis ? { pis } : {}) };
   return null;
 }
 
