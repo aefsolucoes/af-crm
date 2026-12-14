@@ -348,7 +348,7 @@ router.post('/:leadId/produtos/pedir', requirePermission('funnel_manage'), async
 router.post('/:leadId/assinaturas', requirePermission('funnel_manage'), async (req: AuthRequest, res: Response) => {
   let texto = '';
   const svc = await import('../services/caixa-assinaturas.service');
-  const erro = await svc.pedirAssinaturasCaixa(req.user!.accountId, req.params.leadId, await nomeDe(req), req.user!.id, (req.app as any).get?.('io'), req.body?.previa === true ? (t: string) => { texto = t; } : undefined, { apenas: Array.isArray(req.body?.apenas) ? req.body.apenas.map(String).filter((x: string) => /^(ficha:\d|conta|cartao|mo30844)$/.test(x)) : undefined, reenvio: req.body?.reenvio === 'local-data' || req.body?.reenvio === 'refazer' ? req.body.reenvio : undefined }).catch((e) => e?.message || 'erro');
+  const erro = await svc.pedirAssinaturasCaixa(req.user!.accountId, req.params.leadId, await nomeDe(req), req.user!.id, (req.app as any).get?.('io'), req.body?.previa === true ? (t: string) => { texto = t; } : undefined, { apenas: Array.isArray(req.body?.apenas) ? req.body.apenas.map(String).filter((x: string) => /^(ficha:\d|conta|cartao|mo30844|damp:\d)$/.test(x)) : undefined, reenvio: req.body?.reenvio === 'local-data' || req.body?.reenvio === 'refazer' ? req.body.reenvio : undefined }).catch((e) => e?.message || 'erro');
   if (erro) return res.status(400).json({ error: erro });
   res.json({ ok: true, ...(texto ? { previa: texto } : {}) });
 });
@@ -384,6 +384,23 @@ router.post('/:leadId/mo30844', requirePermission('funnel_manage'), async (req: 
   const erro = await mo.gerarMo30844(req.user!.accountId, req.params.leadId, { conta, por: await nomeDe(req) }).catch((e) => e?.message || 'erro');
   if (erro) return res.status(400).json({ error: erro });
   res.json({ ok: true });
+});
+// DAMP (MO29300) preenchido pelo CRM, um por comprador → pasta FORMULARIOS (Fabio 14/12: MCMV é recurso FGTS; sem saque é o "DAMP OFF"). `assinar: true` manda em
+// seguida ao cliente pra assinar pelo gov.br (só os DAMPs; os formulários que já voltaram assinados continuam guardados). `previa: true` só devolve os PDFs.
+router.post('/:leadId/damp', requirePermission('funnel_manage'), async (req: AuthRequest, res: Response) => {
+  const por = await nomeDe(req);
+  const { gerarDamp } = await import('../services/damp.service');
+  const previa = req.body?.previa === true;
+  const r = await gerarDamp(req.user!.accountId, req.params.leadId, { por, previa }).catch((e) => e?.message || 'erro');
+  if (typeof r === 'string') return res.status(400).json({ error: r });
+  if (previa) return res.json({ ok: true, ...r });
+  let envio: string | null = null;
+  if (req.body?.assinar === true) {
+    const svc = await import('../services/caixa-assinaturas.service');
+    envio = await svc.pedirAssinaturasCaixa(req.user!.accountId, req.params.leadId, por, req.user!.id, (req.app as any).get?.('io'), undefined, { apenas: r.chaves }).catch((e) => e?.message || 'erro');
+  }
+  req.app.get('io')?.to?.(`lead:${req.params.leadId}`).emit('lead_updated', { leadId: req.params.leadId });
+  res.json({ ok: true, ...r, ...(req.body?.assinar === true ? { enviado: !envio, erroEnvio: envio } : {}) });
 });
 // PDF do "Imprimir Formulário" da conta/cartão (extensão) → pasta FORMULARIOS do Drive (Fabio 23/11).
 router.post('/:leadId/produtos/formulario', async (req: AuthRequest, res: Response) => {

@@ -32,12 +32,17 @@ export function paginasDeAssinatura(pags: string[]): number[] {
   const re = /assinatura do cliente|nome cliente\s*:|participante\s*\/\s*cpf/i;
   return pags.map((t, i) => (re.test(t) ? i + 1 : 0)).filter(Boolean);
 }
+/** DAMP (MO29300): a página com "Assinatura do Titular" (a outra linha é da CAIXA). Pura. */
+export function paginasDoTitular(pags: string[]): number[] {
+  return pags.map((t, i) => (/assinatura do titular/i.test(t) ? i + 1 : 0)).filter(Boolean);
+}
+const porPessoa = (chave: string) => chave === 'ficha' || chave === 'damp'; // um formulário por comprador, achado pelo CPF
 const ela = (nome: string) => /a$/i.test(String(nome || '').split(' ')[0]); // "Fernanda" → pela/da; "João Pedro" → pelo/do
 const listaPaginas = (ps: number[]) => (ps.length <= 1 ? `na página ${ps[0]}` : `nas páginas ${ps.slice(0, -1).join(', ')} e ${ps[ps.length - 1]}`);
 
 /** Manda ao cliente (WhatsApp) os formulários pra assinar pelo gov.br. Erro em texto. */
 export type OpcoesAssinatura = { apenas?: string[]; reenvio?: 'local-data' | 'refazer' };
-/** `apenas`: só esses formulários (chaves: ficha:N, conta, cartao, mo30844). `reenvio`: é um reenvio pra assinar de novo — a mensagem pede desculpas (Fabio 23/11:
+/** `apenas`: só esses formulários (chaves: ficha:N, conta, cartao, mo30844, damp:N). `reenvio`: é um reenvio pra assinar de novo — a mensagem pede desculpas (Fabio 23/11:
  *  "pede desculpas"; "coloca isso como regra"). */
 export async function pedirAssinaturasCaixa(accountId: string, leadId: string, por: string, userId?: string, io?: any, previa?: (texto: string) => void, opts: OpcoesAssinatura = {}): Promise<string | null> {
   const l = await prisma.lead.findFirst({ where: { id: leadId, accountId }, select: { name: true, customFields: true } });
@@ -69,15 +74,21 @@ export async function pedirAssinaturasCaixa(accountId: string, leadId: string, p
     } else if (/^PROPOSTA ABERTURA DE CONTA CAIXA/.test(n)) { titulo = 'Proposta de abertura de conta'; quem = titular; onde = 'na linha "Assinatura do cliente"'; ordem = 10; chave = 'conta'; }
     else if (/^PROPOSTA CARTAO DE CREDITO CAIXA/.test(n)) { titulo = 'Proposta do cartão de crédito'; quem = titular; onde = 'na linha logo acima de "Nome cliente"'; ordem = 11; chave = 'cartao'; }
     else if (/^MO30844/.test(n)) { titulo = 'Autorização da forma de pagamento (MO30844)'; quem = ps.map((p) => chamar(p.nome)).join(' e '); ordem = 12; chave = 'mo30844'; }
+    else if (/^DAMP /.test(n)) { // DAMP do FGTS/MCMV (Fabio 14/12) — um por comprador, gerado pelo CRM (damp.service)
+      const p = ps.find((x) => n.includes(norm(String(x.nome || '')))) as any;
+      if (!p) continue;
+      const o = Number(p.ordem) || 1;
+      titulo = `Declaração do FGTS (DAMP) ${ela(chamar(p.nome)) ? 'da' : 'do'} ${chamar(p.nome)}`; quem = chamar(p.nome); onde = 'na linha "Assinatura do Titular" (a outra linha é da CAIXA)'; ordem = 13 + o; chave = `damp:${o}`;
+    }
     else continue;
     const buf = await google.downloadDriveFile(accountId, f.id, 'application/pdf');
     const pags = await paginasDoPdf(buf).catch(() => [] as string[]);
-    const paginas = paginasDeAssinatura(pags);
+    const paginas = chave.startsWith('damp:') ? paginasDoTitular(pags) : paginasDeAssinatura(pags);
     if (!paginas.length) return `não achei onde o cliente assina em "${f.name}" — não mandei nada`;
     docs.push({ id: f.id, nome: f.name, titulo, quem, onde, paginas, total: pags.length, ordem, buf, chave });
   }
   if (opts.apenas?.length) docs.splice(0, docs.length, ...docs.filter((d) => opts.apenas!.includes(d.chave)));
-  if (!docs.length) return opts.apenas?.length ? `a pasta FORMULARIOS não tem ${opts.apenas.join(', ')}` : 'a pasta FORMULARIOS não tem fichas, propostas da conta/cartão nem o MO30844';
+  if (!docs.length) return opts.apenas?.length ? `a pasta FORMULARIOS não tem ${opts.apenas.join(', ')}` : 'a pasta FORMULARIOS não tem fichas, propostas da conta/cartão, MO30844 nem DAMP';
   docs.sort((a, b) => a.ordem - b.ordem);
   // Local e Data (Fabio 23/11: "todos os formulários que contenham local e data o CRM deve preencher… cidade/UF"): cidade/UF do card e a data de hoje, nos
   // lugares em branco de cada formulário (o MO30844 já sai preenchido do CRM).
@@ -87,7 +98,7 @@ export async function pedirAssinaturasCaixa(accountId: string, leadId: string, p
   const { preencherLocalData } = require('./local-data-caixa') as typeof import('./local-data-caixa');
   const semLocal: string[] = [];
   for (const d of docs) {
-    if (d.chave === 'mo30844') continue;
+    if (d.chave === 'mo30844' || d.chave.startsWith('damp:')) continue; // já saem preenchidos do CRM
     const r = await preencherLocalData(d.buf, local).catch(() => null);
     if (r && r.linhas) d.buf = r.pdf; else semLocal.push(d.titulo);
   }
@@ -98,7 +109,9 @@ export async function pedirAssinaturasCaixa(accountId: string, leadId: string, p
   const intro = [
     opts.reenvio
       ? `${chamada ? `${chamada}, a` : 'A'} gente pede desculpas: ${opts.reenvio === 'local-data' ? `${docs.length > 1 ? 'esses formulários foram' : 'esse formulário foi'} sem o Local e Data preenchido. A gente já completou e, pra CAIXA aceitar,` : 'pra CAIXA aceitar,'} ${doisOuMais ? 'vocês precisam' : 'você precisa'} assinar de novo ${docs.length > 1 ? `estes ${docs.length}` : 'este'} pelo gov.br:`
-      : `${chamada ? `${chamada}, esses` : 'Esses'} são os ${docs.length} formulários da contratação do financiamento na CAIXA. Pra seguir, a gente precisa que ${doisOuMais ? 'vocês assinem' : 'você assine'} todos pelo gov.br:`,
+      : docs.length === 1
+        ? `${chamada ? `${chamada}, esse` : 'Esse'} é ${opts.apenas?.length ? 'mais um' : 'o'} formulário da contratação do financiamento na CAIXA. Pra seguir, a gente precisa que ${doisOuMais ? 'vocês assinem' : 'você assine'} pelo gov.br:`
+        : `${chamada ? `${chamada}, esses` : 'Esses'} são os ${docs.length} formulários da contratação do financiamento na CAIXA. Pra seguir, a gente precisa que ${doisOuMais ? 'vocês assinem' : 'você assine'} todos pelo gov.br:`,
     '',
     `1. ${doisOuMais ? 'Acessem' : 'Acesse'} assinador.iti.br (ou o app gov.br, em "Assinatura digital")`,
     `2. ${doisOuMais ? 'Enviem' : 'Envie'} o PDF e ${doisOuMais ? 'entrem' : 'entre'} com a conta gov.br`,
@@ -124,7 +137,9 @@ export async function pedirAssinaturasCaixa(accountId: string, leadId: string, p
   }
   const r0 = await sendOutboundWhatsApp({ accountId, leadId, content: intro, userId } as any);
   if (!(r0 as any)?.success) await prisma.note.create({ data: { leadId, type: 'COMMENT', content: `⚠️ Assinaturas CAIXA: os formulários foram, mas a mensagem pedindo a assinatura pelo gov.br não saiu (${(r0 as any)?.error || 'erro'}). Mande à mão:\n\n${intro}` } }).catch(() => {});
-  const estado = JSON.stringify({ status: 'ENVIADO', pedidoEm: new Date().toISOString(), por, docs: docs.map((d) => ({ chave: d.chave, id: d.id, nome: d.nome, titulo: d.titulo, quem: d.quem, paginas: d.paginas })) });
+  // Envio de um formulário só (ex.: o DAMP depois dos outros, 14/12): os que já voltaram assinados continuam guardados (a conferência do SICTD acha por eles).
+  const jaAssinados = Object.fromEntries(Object.entries((cf._caixaAssinaturas?.assinados || {}) as Cf).filter(([k]) => !docs.some((d) => d.chave === k)));
+  const estado = JSON.stringify({ status: 'ENVIADO', pedidoEm: new Date().toISOString(), por, docs: docs.map((d) => ({ chave: d.chave, id: d.id, nome: d.nome, titulo: d.titulo, quem: d.quem, paginas: d.paginas })), ...(Object.keys(jaAssinados).length ? { assinados: jaAssinados } : {}) });
   await prisma.$executeRaw`UPDATE "Lead" SET "customFields" = jsonb_set(COALESCE("customFields", '{}'::jsonb), '{_caixaAssinaturas}', ${estado}::jsonb, true) WHERE id = ${leadId}`;
   await prisma.note.create({ data: { leadId, type: 'COMMENT', content: `✍️ Formulários da CAIXA mandados ao cliente pra assinar pelo gov.br (pedido de ${por}):\n${enviados.map((x) => `• ${x}`).join('\n')}` } }).catch(() => {});
   return null;
@@ -138,7 +153,7 @@ async function salvaEstado(leadId: string, v: Cf) {
 }
 /** Conversa fechada: guarda o pedido e chama o cliente pelo template de atualização (07h–21h; fora disso o poller manda). Devolve null = pedido aceito. */
 async function aoAbrir(accountId: string, leadId: string, leadName: string, cf: Cf, por: string, io?: any, opts: OpcoesAssinatura = {}): Promise<string | null> {
-  const st: Cf = { status: 'AO_ABRIR', por, at: new Date().toISOString(), ...(opts.apenas || opts.reenvio ? { opcoes: opts } : {}) };
+  const st: Cf = { status: 'AO_ABRIR', por, at: new Date().toISOString(), ...(opts.apenas || opts.reenvio ? { opcoes: opts } : {}), ...(cf._caixaAssinaturas?.assinados ? { assinados: cf._caixaAssinaturas.assinados } : {}) };
   await salvaEstado(leadId, st);
   const t = await mandaTemplate(accountId, leadId, leadName, cf, io);
   if (t === 'ok') { st.templateAt = new Date().toISOString(); await salvaEstado(leadId, st); }
@@ -208,6 +223,8 @@ export function assinou(assin: { cert: string }[], p: { nome?: string; cpf?: str
 /** Qual formulário é, pelo texto (sem espaços — o gov.br às vezes quebra as palavras). Pura. */
 export function qualFormulario(texto: string): { chave: string; cpf?: string; pis?: string } | null {
   const t = norm(texto).replace(/\s+/g, '');
+  // DAMP (MO29300, "Declaração para Enquadramento no Programa…"): de quem é = o CPF do "Eu, …, CPF nº".
+  if (/29\.300V\d{3}|ENQUADRAMENTONOPROGRAMA/.test(t)) { const c = (/CPFN\W?(\d{3}\.?\d{3}\.?\d{3}-?\d{2})/.exec(t) || [])[1]; return c ? { chave: 'damp', cpf: so(c) } : null; }
   if (/AUTORIZACAODAFORMADEPAGAMENTO|30\.844/.test(t)) return { chave: 'mo30844' };
   if (/PROPOSTADEABERTURADECONTA/.test(t)) return { chave: 'conta' };
   if (/PROPOSTADECONTRATACAODECARTAODECREDITO/.test(t)) return { chave: 'cartao' };
@@ -313,21 +330,21 @@ export async function assinadosPelaEquipe(accountId: string, leadId: string, arq
     const pags = await paginasDoPdf(bytes).catch(() => [] as string[]);
     const q = qualFormulario(pags.join(' '));
     if (!q) { problemas.push(`${rotulo}: não reconheci como formulário da CAIXA`); continue; }
-    const p = q.chave === 'ficha' ? ps.find((x) => so(x.cpf) === q.cpf) : null;
-    if (q.chave === 'ficha' && !p) { problemas.push(`${rotulo}: ficha cadastral de alguém que não é participante do card`); continue; }
-    const chave = q.chave === 'ficha' ? `ficha:${p.ordem}` : q.chave;
-    const precisam: any[] = q.chave === 'mo30844' ? ps : q.chave === 'ficha' ? [p] : titular ? [titular] : [];
+    const p = porPessoa(q.chave) ? ps.find((x) => so(x.cpf) === q.cpf) : null;
+    if (porPessoa(q.chave) && !p) { problemas.push(`${rotulo}: ${q.chave === 'damp' ? 'DAMP' : 'ficha cadastral'} de alguém que não é participante do card`); continue; }
+    const chave = porPessoa(q.chave) ? `${q.chave}:${p.ordem}` : q.chave;
+    const precisam: any[] = q.chave === 'mo30844' ? ps : porPessoa(q.chave) ? [p] : titular ? [titular] : [];
     if (!precisam.length) { problemas.push(`${rotulo}: não sei quem precisa assinar (sem o titular da conta/cartão)`); continue; }
-    const paginas = paginasDeAssinatura(pags);
+    const paginas = q.chave === 'damp' ? paginasDoTitular(pags) : paginasDeAssinatura(pags);
     const pagDoc = paginas.length ? paginas : [0];
     const assin = await assinaturasComPagina(bytes);
-    const probs = conferirAssinaturas(assin, precisam, q.chave === 'mo30844' ? [pagDoc[0]] : q.chave === 'ficha' ? [pagDoc[pagDoc.length - 1]] : pagDoc);
+    const probs = conferirAssinaturas(assin, precisam, q.chave === 'mo30844' ? [pagDoc[0]] : porPessoa(q.chave) ? [pagDoc[pagDoc.length - 1]] : pagDoc);
     if (probs.length) { problemas.push(`${rotulo}: ${!assin.length ? 'SEM a assinatura digital do gov.br' : `faltando ${probs.map((x) => x.texto).join('; ')}`} — não salvei`); continue; }
     // Nome = o do formulário que está na pasta FORMULARIOS (o mesmo que o envio pelo CRM usa); sem ele, monta pelo tipo.
-    const re = q.chave === 'ficha' ? /^FICHA CADASTRAL CAIXA - / : q.chave === 'conta' ? /^PROPOSTA ABERTURA DE CONTA CAIXA/ : q.chave === 'cartao' ? /^PROPOSTA CARTAO DE CREDITO CAIXA/ : /^MO ?30\.?844/;
-    const orig = naPasta.find((f) => re.test(norm(f.name)) && (q.chave !== 'ficha' || norm(f.name).includes(norm(String(p.nome || '')))) && !/VENDEDOR/.test(norm(f.name)));
-    const quemNome = String((q.chave === 'ficha' ? p : titular || ps[0])?.nome || '').toUpperCase();
-    const base = orig ? orig.name.replace(/\.pdf$/i, '') : `${q.chave === 'ficha' ? 'FICHA CADASTRAL CAIXA' : q.chave === 'conta' ? 'PROPOSTA ABERTURA DE CONTA CAIXA' : q.chave === 'cartao' ? 'PROPOSTA CARTAO DE CREDITO CAIXA' : 'MO30844 AUTORIZACAO FORMA DE PAGAMENTO CAIXA'} - ${quemNome}`;
+    const re = q.chave === 'ficha' ? /^FICHA CADASTRAL CAIXA - / : q.chave === 'damp' ? /^DAMP / : q.chave === 'conta' ? /^PROPOSTA ABERTURA DE CONTA CAIXA/ : q.chave === 'cartao' ? /^PROPOSTA CARTAO DE CREDITO CAIXA/ : /^MO ?30\.?844/;
+    const orig = naPasta.find((f) => re.test(norm(f.name)) && (!porPessoa(q.chave) || norm(f.name).includes(norm(String(p.nome || '')))) && !/VENDEDOR/.test(norm(f.name)));
+    const quemNome = String((porPessoa(q.chave) ? p : titular || ps[0])?.nome || '').toUpperCase();
+    const base = orig ? orig.name.replace(/\.pdf$/i, '') : `${q.chave === 'ficha' ? 'FICHA CADASTRAL CAIXA' : q.chave === 'damp' ? 'DAMP MO29300' : q.chave === 'conta' ? 'PROPOSTA ABERTURA DE CONTA CAIXA' : q.chave === 'cartao' ? 'PROPOSTA CARTAO DE CREDITO CAIXA' : 'MO30844 AUTORIZACAO FORMA DE PAGAMENTO CAIXA'} - ${quemNome}`;
     const nome = `${base} - ASSINADO.pdf`;
     pastaA = pastaA || await google.createFolder(accountId, 'FORMULARIOS ASSINADOS', pastaF.id);
     await google.arquivarFormulariosAntigos(accountId, pastaA.id, nome).catch(() => 0);
@@ -391,17 +408,17 @@ async function retornoDoCard(accountId: string, leadId: string, io: any): Promis
     const texto = (await paginasDoPdf(bytes).catch(() => [] as string[])).join(' ');
     const q = qualFormulario(texto);
     if (!q) continue; // não é formulário da CAIXA (documento qualquer)
-    const p = q.chave === 'ficha' ? ps.find((x) => so(x.cpf) === q.cpf) : null;
-    const chave = q.chave === 'ficha' ? (p ? `ficha:${p.ordem}` : '') : q.chave;
+    const p = porPessoa(q.chave) ? ps.find((x) => so(x.cpf) === q.cpf) : null;
+    const chave = porPessoa(q.chave) ? (p ? `${q.chave}:${p.ordem}` : '') : q.chave;
     const doc = (st.docs as Cf[]).find((d) => d.chave === chave);
     if (!doc) continue; // formulário que não foi pedido neste envio
     if (assinados[chave]) continue; // já guardado (uma versão certa já voltou)
-    const precisam: any[] = q.chave === 'mo30844' ? ps : q.chave === 'ficha' ? [p] : titular ? [titular] : [];
+    const precisam: any[] = q.chave === 'mo30844' ? ps : porPessoa(q.chave) ? [p] : titular ? [titular] : [];
     // CONFERE (Fabio 23/11 "confere e solicita a assinatura"): cada pessoa, em cada página onde ela assina — proposta da conta nas páginas 1 e 4 ("o cliente
     // também precisa assinar na primeira folha"), MO30844 os dois na mesma página. Sem a página da assinatura no PDF, vale a contagem.
     const assin = await assinaturasComPagina(bytes);
     const paginasDoc: number[] = (doc.paginas || []).length ? doc.paginas : [0];
-    const problemas = conferirAssinaturas(assin, precisam, q.chave === 'mo30844' ? [paginasDoc[0]] : q.chave === 'ficha' ? [paginasDoc[paginasDoc.length - 1]] : paginasDoc);
+    const problemas = conferirAssinaturas(assin, precisam, q.chave === 'mo30844' ? [paginasDoc[0]] : porPessoa(q.chave) ? [paginasDoc[paginasDoc.length - 1]] : paginasDoc);
     if (problemas.length) {
       const vez = (Number(tentativas[chave]) || 0) + 1;
       tentativas[chave] = vez;

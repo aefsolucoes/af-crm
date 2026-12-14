@@ -43,6 +43,7 @@ const COMPRADOR: Regra[] = [
   { grupo: 'cartão', re: /^PROPOSTA CARTAO DE CREDITO/, pasta: ASSINADOS, categoria: '7098', tipo: '10143', noTipo: 'Formulário Cartão de Crédito assinado', soUltimo: true, opcional: true },
   { grupo: 'ctps', re: /^CTPS\b/, categoria: '7717', tipo: '10835', noTipo: 'CTPS', opcional: true },
   { grupo: 'seguro', re: /^(MO ?30\.?825|PROPOSTA (DE )?SEGURO)/, categoria: '8103', tipo: '11480', noTipo: 'Proposta de seguro habitacional (MO30825)', opcional: true },
+  { grupo: 'fgts', re: /^(DAMP|MO ?29300)/, pasta: ASSINADOS, categoria: '7609', tipo: '10700', noTipo: 'DAMP Eletrônico/MO29300', soUltimo: true, opcional: true }, // o que o CRM gerou e voltou assinado (14/12)
   { grupo: 'fgts', re: /^(DAMP|MO ?29300)/, categoria: '7609', tipo: '10700', noTipo: 'DAMP Eletrônico/MO29300', opcional: true },
   { grupo: 'fgts', re: /^AUTORIZACAO (DE )?(MOVIMENTACAO|FGTS|SAQUE)/, categoria: '7609', tipo: '10695', noTipo: 'Autorização de movimentação da conta vinculada FGTS', opcional: true },
 ];
@@ -210,7 +211,7 @@ async function reconhecerFormularios(accountId: string, cf: Cf, lista: ArqPlano[
   const porId = new Map(Object.values(guardados).filter((a) => a?.arquivoId && a?.nome).map((a) => [String(a.arquivoId), String(a.nome)]));
   const compradores = pessoas.filter((p) => p.papel === 'COMPRADOR');
   const temGuardado = (chave: string, p?: Pessoa) => Object.entries(guardados).some(([k, v]) => k.split(':')[0] === chave && lista.some((x) => x.id === v?.arquivoId) && (!p || norm(v?.nome).includes(norm(p.nome))));
-  const TITULO: Record<string, string> = { ficha: 'Ficha cadastral CAIXA', conta: 'Proposta de abertura de conta', cartao: 'Proposta do cartão de crédito', mo30844: 'MO30844 (forma de pagamento)' };
+  const TITULO: Record<string, string> = { ficha: 'Ficha cadastral CAIXA', conta: 'Proposta de abertura de conta', cartao: 'Proposta do cartão de crédito', mo30844: 'MO30844 (forma de pagamento)', damp: 'DAMP (MO29300)' };
   const ASSINADO = 'FORMULARIOS > FORMULARIOS ASSINADOS';
   return Promise.all(lista.map(async (a): Promise<ArqPlano> => {
     if (porId.has(a.id)) return { ...a, name: porId.get(a.id)!, real: a.name, path: ASSINADO };
@@ -221,7 +222,7 @@ async function reconhecerFormularios(accountId: string, cf: Cf, lista: ArqPlano[
       const q = qualFormulario((await paginasDoPdf(buf)).join(' '));
       if (!q) return a;
       const assin = await assinaturasComPagina(buf);
-      const p = q.chave === 'ficha' ? compradores.find((x) => x.cpf === q.cpf) : undefined;
+      const p = q.chave === 'ficha' || q.chave === 'damp' ? compradores.find((x) => x.cpf === q.cpf) : undefined;
       const por = compradores.filter((x) => assinou(assin, x));
       const precisam = q.chave === 'mo30844' ? compradores : p ? [p] : [];
       // FC assinada de quem já tem a conferida, mas com OUTRO PIS (Windson 14/12: a ficha refeita só pra incluir o PIS): é outra versão, não cópia — vão as duas.
@@ -230,7 +231,7 @@ async function reconhecerFormularios(accountId: string, cf: Cf, lista: ArqPlano[
         const gq = g && g[1].arquivoId !== a.id ? qualFormulario((await paginasDoPdf(await google.downloadDriveFile(accountId, String(g[1].arquivoId), 'application/pdf'))).join(' ')) : null;
         if (gq && gq.chave === 'ficha' && (gq.pis || '') !== (q.pis || '')) return { ...a, real: a.name, path: ASSINADO, name: `FICHA CADASTRAL CAIXA - ${p.nome} - ${q.pis ? 'COM' : 'SEM'} PIS.pdf`, quem: curto(p), outraVersao: true };
       }
-      if (precisam.length && precisam.every((x) => por.includes(x)) && !temGuardado(q.chave, p)) return { ...a, real: a.name, path: ASSINADO, name: q.chave === 'ficha' ? `FICHA CADASTRAL CAIXA - ${p!.nome}.pdf` : 'MO30844 AUTORIZACAO FORMA DE PAGAMENTO CAIXA.pdf', quem: precisam.map(curto).join(' e ') };
+      if (precisam.length && precisam.every((x) => por.includes(x)) && !temGuardado(q.chave, p)) return { ...a, real: a.name, path: ASSINADO, name: q.chave === 'ficha' ? `FICHA CADASTRAL CAIXA - ${p!.nome}.pdf` : q.chave === 'damp' ? `DAMP MO29300 - ${p!.nome}.pdf` : 'MO30844 AUTORIZACAO FORMA DE PAGAMENTO CAIXA.pdf', quem: precisam.map(curto).join(' e ') };
       const todos = precisam.length > 0 && precisam.every((x) => por.includes(x));
       return { ...a, oque: `${TITULO[q.chave]} — ${!assin.length ? 'sem assinatura digital' : `assinatura de ${por.map(curto).join(' e ') || 'outra pessoa'}`}`, quem: p ? curto(p) : por.map(curto).join(' e '), motivo: temGuardado(q.chave, p) ? 'cópia; vale a que o CRM já conferiu' : precisam.length && !todos ? 'só vai com a assinatura de todos' : 'conta e cartão são no Caixa Aqui' };
     } catch (e: any) { console.error('[SIOPI documentos] formulário', a.name, e?.message); return a; }

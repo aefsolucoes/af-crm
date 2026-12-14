@@ -1,7 +1,7 @@
 'use client';
 import { useEffect, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { Eye, Save, FolderUp, Send, FileSearch } from 'lucide-react';
+import { Eye, Save, FolderUp, Send, FileSearch, FilePen } from 'lucide-react';
 import api from '@/lib/api';
 import { cn } from '@/lib/utils';
 import { toast } from '@/components/ui/toast';
@@ -101,6 +101,24 @@ export function PropostaSiopiPanel({ leadId, onDone }: { leadId: string; /** Rec
       onDone?.();
     } catch (e: any) {
       toast(e?.response?.data?.error || 'Não consegui conferir agora', 'error');
+    } finally { setBusy(null); }
+  }
+
+  /** DAMP (MO29300) de cada comprador → pasta FORMULARIOS; depois, se a equipe quiser, vai ao cliente pra assinar pelo gov.br (Fabio 14/12: MCMV é recurso FGTS). */
+  async function gerarDamp() {
+    if (!window.confirm('Gerar o DAMP (MO29300) de cada comprador e salvar na pasta FORMULARIOS?\n\nMCMV é recurso FGTS: o DAMP vai pro enquadramento. Sem saque do FGTS na compra, sai o DAMP OFF.')) return;
+    setBusy('damp');
+    try {
+      const { data } = await api.post(`/api/caixa-cadastro/${leadId}/damp`);
+      toast(`DAMP salvo na pasta FORMULARIOS${data.avisos?.length ? ` — ${data.avisos.length} ponto(s) pra conferir na anotação` : ''}`);
+      onDone?.();
+      if (data.chaves?.length && window.confirm(`Mandar ${data.chaves.length > 1 ? 'os DAMPs' : 'o DAMP'} ao cliente pelo WhatsApp pra assinar pelo gov.br?`)) {
+        await api.post(`/api/caixa-cadastro/${leadId}/assinaturas`, { apenas: data.chaves });
+        toast('DAMP mandado ao cliente pra assinar');
+        onDone?.();
+      }
+    } catch (e: any) {
+      toast(e?.response?.data?.error || 'Não consegui gerar o DAMP agora', 'error');
     } finally { setBusy(null); }
   }
 
@@ -215,6 +233,11 @@ export function PropostaSiopiPanel({ leadId, onDone }: { leadId: string; /** Rec
           title={dossieSalvo ? `O dossiê deste card já foi salvo no SICTD${st.sictdDocs?.loteId ? ` (lote ${st.sictdDocs.loteId})` : ''}: rodar de novo cria um 2º dossiê — continue pela Pendência do SICTD` : motivo || `Confere a pasta, anexa os documentos e SALVA o dossiê no SICTD${ultima('sictdDocs')}`}
           className="inline-flex items-center gap-1 rounded border border-amber-200 bg-amber-50 px-2 py-1 text-[11px] font-medium text-amber-800 hover:bg-amber-100 disabled:opacity-50">
           <FolderUp className="h-3 w-3" /> {busy === 'sictdDocs' ? 'Pedindo…' : dossieSalvo ? 'Dossiê SICTD salvo ✓' : 'Criar dossiê SICTD'}
+        </button>
+        <button onClick={gerarDamp} disabled={!!busy}
+          title="O CRM preenche o DAMP (MO29300) de cada comprador e salva na pasta FORMULARIOS; depois pergunta se manda ao cliente pra assinar pelo gov.br"
+          className="inline-flex items-center gap-1 rounded border border-blue-200 bg-blue-50 px-2 py-1 text-[11px] font-medium text-[#005CA9] hover:bg-blue-100 disabled:opacity-50">
+          <FilePen className="h-3 w-3" /> {busy === 'damp' ? 'Gerando…' : 'DAMP'}
         </button>
       </div>
 

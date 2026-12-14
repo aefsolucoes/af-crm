@@ -109,7 +109,7 @@ export function caberNaPagina(doc: string): string {
 }
 
 /** Word → PDF pelo próprio Drive (vira Google Doc temporário, exporta PDF e apaga). */
-async function docxParaPdf(accountId: string, docx: Buffer, nome: string): Promise<Buffer> {
+export async function docxParaPdf(accountId: string, docx: Buffer, nome: string): Promise<Buffer> {
   const { getDrive } = await import('./google.service');
   const drive = await getDrive(accountId);
   let tmp: string | undefined;
