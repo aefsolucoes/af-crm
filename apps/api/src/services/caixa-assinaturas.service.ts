@@ -34,7 +34,7 @@ export function paginasDeAssinatura(pags: string[]): number[] {
 }
 /** DAMP (MO29300): a página com "Assinatura do Titular" (a outra linha é da CAIXA). Pura. */
 export function paginasDoTitular(pags: string[]): number[] {
-  return pags.map((t, i) => (/assinatura do titular/i.test(t) ? i + 1 : 0)).filter(Boolean);
+  return pags.map((t, i) => (/assinatura\s+do\s+titular/i.test(t) ? i + 1 : 0)).filter(Boolean);
 }
 const porPessoa = (chave: string) => chave === 'ficha' || chave === 'damp'; // um formulário por comprador, achado pelo CPF
 const ela = (nome: string) => /a$/i.test(String(nome || '').split(' ')[0]); // "Fernanda" → pela/da; "João Pedro" → pelo/do
