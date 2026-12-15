@@ -3,7 +3,7 @@ import { prisma } from '../lib/prisma';
 import { normalizeBrazilianWhatsAppPhone } from './whatsapp.service';
 import { normalizeClientName } from '../lib/text';
 import { logActivity } from './activity.service';
-import { parseMoneyOrNumber } from './campaign-detection.service';
+import { parseMoneyOrNumber, dividirRendaConjunta } from './campaign-detection.service';
 
 /**
  * Proposta preenchida no SITE chega por e-mail no comercial@ (FormSubmit:
@@ -69,15 +69,17 @@ function productOf(pairs: [string, string][], subject: string): { department: st
 
 function cardFields(pairs: [string, string][]): Record<string, string> {
   const out: Record<string, string> = {};
+  let compoeRenda2 = false;
   for (const [label, value] of pairs) {
     const l = norm(label);
+    if (l.startsWith('compoe renda')) compoeRenda2 = norm(value).startsWith('sim');
     const f = FIELD_MAP.find((m) => m.labels.includes(l)) || (l.startsWith('troco') ? { labels: [], key: 'troco', kind: 'number' as const } : undefined);
     if (!f || out[f.key]) continue;
     if (f.key === 'prazo_financ' && !/\d/.test(value)) continue; // "Prazo: anos" (em branco no site)
     const parsed = f.kind === 'number' ? parseMoneyOrNumber(value) : value;
     if (parsed !== null && parsed !== '') out[f.key] = String(parsed);
   }
-  return out;
+  return dividirRendaConjunta(out, compoeRenda2); // 2º compõe renda com a renda zerada: metade pra cada (Fabio 15/12)
 }
 
 export async function findLead(accountId: string, phone: string, cpf: string, email: string) {

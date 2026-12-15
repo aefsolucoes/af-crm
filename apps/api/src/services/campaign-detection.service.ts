@@ -203,6 +203,7 @@ function parseFicha(text: string, fieldMap: FieldMap): Record<string, string> {
   // dentro dela os campos "_1" viram "_2" — antes sobrescreviam os dados do
   // participante 1. Qualquer outro cabeçalho de seção (*...* sem ":") sai dela.
   let secondParticipant = false;
+  let compoeRenda2 = false;
   for (const rawLine of text.split('\n')) {
     const lineNorm = norm(rawLine.replace(/[*_~`]/g, ''));
     if (/(2[oº°]|segundo)\s*participante|2[oº°]\s*proponente/.test(lineNorm)) {
@@ -219,6 +220,7 @@ function parseFicha(text: string, fieldMap: FieldMap): Record<string, string> {
       const value = part.slice(idx + 1).replace(/[*_~`]/g, '').trim();
       if (!label || !value) continue;
       if (SKIP_VALUES.has(norm(value))) continue;
+      if (label.startsWith('compoe renda') && (secondParticipant || /2[oº°]/.test(label))) compoeRenda2 = norm(value).startsWith('sim');
       const field = fieldMap[label] || (label.startsWith('troco') ? fieldMap['troco'] : undefined);
       if (!field) continue;
       const key = secondParticipant && field.key.endsWith('_1') ? field.key.replace(/_1$/, '_2') : field.key;
@@ -231,7 +233,19 @@ function parseFicha(text: string, fieldMap: FieldMap): Record<string, string> {
   // Saldo devedor + troco sem a linha "Crédito desejado" (formulário antigo): o crédito é a soma. Com ela, o site já manda o crédito TOTAL (= saldo + troco) e vale o que o cliente escolheu.
   const saldo = Number(out.saldo_devedor), troco = Number(out.troco);
   if (saldo > 0 && troco > 0 && !out.valor_credito) out.valor_credito = String(Math.round((saldo + troco) * 100) / 100);
-  return out;
+  return dividirRendaConjunta(out, compoeRenda2);
+}
+
+/** 2º participante que COMPÕE RENDA com a renda dele zerada ou em branco (Fabio 15/12, Adriano: R$ 50 mil no 1º e "Renda bruta: 0,00" no 2º — "só é dividir
+ *  para 2, não precisa perguntar"): a renda informada é dos dois, metade pra cada. Vale pra proposta pelo WhatsApp e pelo e-mail do site. */
+export function dividirRendaConjunta(f: Record<string, string>, compoeRenda2: boolean): Record<string, string> {
+  const r1 = Number(f.renda_1), r2 = Number(f.renda_2 || 0);
+  if (compoeRenda2 && r1 > 0 && !(r2 > 0) && (f.participante_2 || f.cpf_2)) {
+    const metade = String(Math.round(r1 * 50) / 100);
+    f.renda_1 = metade;
+    f.renda_2 = metade;
+  }
+  return f;
 }
 
 /** Formulário de proposta COMPLETO do site (marca da campanha + CPF) —
