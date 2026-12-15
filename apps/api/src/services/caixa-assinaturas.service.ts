@@ -151,13 +151,15 @@ const nota = (leadId: string, content: string) => prisma.note.create({ data: { l
 async function salvaEstado(leadId: string, v: Cf) {
   await prisma.$executeRaw`UPDATE "Lead" SET "customFields" = jsonb_set(COALESCE("customFields", '{}'::jsonb), '{_caixaAssinaturas}', ${JSON.stringify(v)}::jsonb, true) WHERE id = ${leadId}`;
 }
+/** Nome dos formulários pelas chaves do `apenas` (nota do card). Pura. */
+const quais = (ch: string[]) => [...new Set(ch.map((c) => (c.startsWith('damp:') ? 'O DAMP' : c.startsWith('ficha:') ? 'A ficha cadastral' : c === 'conta' ? 'A proposta da conta' : c === 'cartao' ? 'A proposta do cartão' : c === 'mo30844' ? 'O MO30844' : c)))].join(' + ');
 /** Conversa fechada: guarda o pedido e chama o cliente pelo template de atualização (07h–21h; fora disso o poller manda). Devolve null = pedido aceito. */
 async function aoAbrir(accountId: string, leadId: string, leadName: string, cf: Cf, por: string, io?: any, opts: OpcoesAssinatura = {}): Promise<string | null> {
   const st: Cf = { status: 'AO_ABRIR', por, at: new Date().toISOString(), ...(opts.apenas || opts.reenvio ? { opcoes: opts } : {}), ...(cf._caixaAssinaturas?.assinados ? { assinados: cf._caixaAssinaturas.assinados } : {}) };
   await salvaEstado(leadId, st);
   const t = await mandaTemplate(accountId, leadId, leadName, cf, io);
   if (t === 'ok') { st.templateAt = new Date().toISOString(); await salvaEstado(leadId, st); }
-  await nota(leadId, `✍️ Formulários da CAIXA pra assinar pelo gov.br (pedido de ${por}): a conversa está fechada — ${t === 'ok' ? 'mandei o template de atualização' : t === 'horario' ? 'o template de atualização sai às 07h' : `o template de atualização não saiu (${t})`}. Os formulários (fichas, conta, cartão e MO30844) saem sozinhos quando o cliente responder.`);
+  await nota(leadId, `✍️ Formulários da CAIXA pra assinar pelo gov.br (pedido de ${por}): a conversa está fechada — ${t === 'ok' ? 'mandei o template de atualização' : t === 'horario' ? 'o template de atualização sai às 07h' : `o template de atualização não saiu (${t})`}. ${opts.apenas?.length ? `${quais(opts.apenas)} sai${opts.apenas.length > 1 ? 'em' : ''} pelo CRM` : 'Os formulários (fichas, conta, cartão e MO30844) saem sozinhos'} quando o cliente responder.`);
   return t === 'ok' || t === 'horario' ? null : `a conversa está fechada e o template de atualização não saiu (${t}) — os formulários ficaram guardados pra quando o cliente responder`;
 }
 async function mandaTemplate(accountId: string, leadId: string, leadName: string, cf: Cf, io?: any): Promise<string> {
