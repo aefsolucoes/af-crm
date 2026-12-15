@@ -12,7 +12,7 @@ import { prisma } from '../lib/prisma';
  *  - município da ocupação principal = a cidade do imóvel que ele está comprando;
  *  - "Resido em … há XX anos e XX meses" = a idade da pessoa;
  *  - "Não possuo imóvel" sempre marcado ("senão ele não se enquadra");
- *  - "Possuo 36 meses de trabalho sob o regime do FGTS": SEMPRE SIM, nos dois lugares ("precisa sempre marcar sim");
+ *  - "Possuo 36 meses de trabalho sob o regime do FGTS" do enquadramento: SEMPRE SIM ("precisa sempre marcar sim"); o da AMC fica em branco;
  *  - nº da operação do FGTS e a tabela das contas em branco (só existe quando pede o saque do FGTS);
  *  - Local e data = cidade/UF do cliente e a data de hoje; a assinatura da CAIXA fica em branco. */
 
@@ -66,7 +66,7 @@ export function valoresDoDamp(d: DadosDamp): string[] {
     CAIXA, x(ccfgts), // 47–48 já fui beneficiado com subsídio: NÃO
     CAIXA, // 49 Pró-Cotista
     x(!ccfgts), CAIXA, // 50–51 SBPE com uso do FGTS / SBPE do cônjuge
-    CAIXA, 'X', CAIXA, // 52 AMC; 53–54 36 meses de FGTS: SEMPRE SIM (Fabio 14/12)
+    CAIXA, CAIXA, CAIXA, // 52–54 AMC e os 36 meses dela: em branco (Fabio 14/12: "diz respeito à aquisição de material de construção")
     CAIXA, 'X', // 55–56 FGTS Futuro: NÃO
     x(d.usaFgts), x(!d.usaFgts), // 57–58 utilização de conta vinculada do FGTS
     VAZIO, // 59 nº da operação — em branco (Fabio 14/12)
