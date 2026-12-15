@@ -352,6 +352,15 @@ router.post('/:leadId/assinaturas', requirePermission('funnel_manage'), async (r
   if (erro) return res.status(400).json({ error: erro });
   res.json({ ok: true, ...(texto ? { previa: texto } : {}) });
 });
+// Segura o pedido de assinatura que espera o cliente responder (conversa fechada): {chaves?: ['damp:1']} tira só esses; sem chaves, o pedido inteiro.
+router.post('/:leadId/assinaturas/reter', requirePermission('funnel_manage'), async (req: AuthRequest, res: Response) => {
+  const { reterAssinaturasAoAbrir } = await import('../services/caixa-assinaturas.service');
+  const chaves = Array.isArray(req.body?.chaves) ? req.body.chaves.map(String).filter((x: string) => /^(ficha:\d|conta|cartao|mo30844|damp:\d)$/.test(x)) : undefined;
+  const r = await reterAssinaturasAoAbrir(req.user!.accountId, req.params.leadId, await nomeDe(req), chaves);
+  if (typeof r === 'string') return res.status(400).json({ error: r });
+  req.app.get('io')?.to?.(`lead:${req.params.leadId}`).emit('lead_updated', { leadId: req.params.leadId });
+  res.json({ ok: true, ...r });
+});
 // MO30844 (Autorização da Forma de Pagamento) preenchido pelo CRM → pasta FORMULARIOS pro cliente assinar (Fabio 23/11). `conta`: nº do Caixa Aqui quando o
 // card ainda não guardou (fica gravado no card).
 // Local e Data nos formulários que já estão na pasta FORMULARIOS (Fabio 10/12: "falta local e data… precisa colocar") — completa no mesmo arquivo.

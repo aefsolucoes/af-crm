@@ -174,6 +174,23 @@ async function mandaTemplate(accountId: string, leadId: string, leadName: string
 }
 
 /** Poller (credit-auto, 1 min): formulários esperando a conversa abrir. O cliente respondeu → 2 min (a IA responde primeiro) → manda tudo, uma vez. */
+/** Segura o pedido que espera o cliente responder (AO_ABRIR): `chaves` tira só esses formulários; sem nenhum sobrando (ou sem `chaves`), o pedido inteiro fica RETIDO
+ *  e nada sai quando o cliente responder. Os arquivos da pasta e os formulários que já voltaram assinados ficam como estão (Fabio 15/12: "ainda não" ao DAMP do Windson). */
+export async function reterAssinaturasAoAbrir(accountId: string, leadId: string, por: string, chaves?: string[]): Promise<{ retidos: string[]; restam: string[] } | string> {
+  const l = await prisma.lead.findFirst({ where: { id: leadId, accountId }, select: { customFields: true } });
+  if (!l) return 'Lead não encontrado';
+  const st = (((l.customFields || {}) as Cf)._caixaAssinaturas || {}) as Cf;
+  if (st.status !== 'AO_ABRIR') return `não há pedido de assinatura esperando o cliente responder (status: ${st.status || 'nenhum'})`;
+  const apenas: string[] = Array.isArray(st.opcoes?.apenas) ? st.opcoes.apenas : [];
+  if (chaves?.length && !apenas.length) return 'o pedido é de todos os formulários — sem `chaves` pra segurar o pedido inteiro';
+  const restam = chaves?.length ? apenas.filter((c) => !chaves.includes(c)) : [];
+  const retidos = chaves?.length ? apenas.filter((c) => chaves.includes(c)) : (apenas.length ? apenas : ['todos']);
+  if (chaves?.length && !retidos.length) return `${chaves.join(', ')} não está no pedido (${apenas.join(', ')})`;
+  if (restam.length) await salvaEstado(leadId, { ...st, opcoes: { ...(st.opcoes || {}), apenas: restam } });
+  else await salvaEstado(leadId, { ...st, status: 'RETIDO', retidoPor: por, fim: new Date().toISOString() });
+  await nota(leadId, `✋ ${retidos[0] === 'todos' ? 'Pedido de assinatura dos formulários da CAIXA' : `${quais(retidos)}`} retido por ${por} — não vai ao cliente quando ele responder.${restam.length ? ` Continuam no pedido: ${quais(restam)}.` : ''} O arquivo segue na pasta FORMULARIOS.`);
+  return { retidos, restam };
+}
 export async function processAssinaturasAoAbrir(accountId: string, io: any): Promise<void> {
   const ids = await prisma.$queryRaw<{ id: string }[]>`
     SELECT id FROM "Lead" WHERE "accountId" = ${accountId} AND archived = false AND "customFields"->'_caixaAssinaturas'->>'status' = 'AO_ABRIR' LIMIT 20`;
