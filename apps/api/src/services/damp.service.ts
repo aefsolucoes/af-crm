@@ -12,6 +12,7 @@ import { prisma } from '../lib/prisma';
  *  - município da ocupação principal = a cidade do imóvel que ele está comprando;
  *  - "Resido em … há XX anos e XX meses" = a idade da pessoa;
  *  - "Não possuo imóvel" sempre marcado ("senão ele não se enquadra");
+ *  - "Possuo 36 meses de trabalho sob o regime do FGTS": SEMPRE SIM, nos dois lugares ("precisa sempre marcar sim");
  *  - nº da operação do FGTS e a tabela das contas em branco (só existe quando pede o saque do FGTS);
  *  - Local e data = cidade/UF do cliente e a data de hoje; a assinatura da CAIXA fica em branco. */
 
@@ -34,7 +35,7 @@ export type DadosDamp = {
   residencia: string; anos: number; meses: number;
   ir: { isento: boolean; anoBase: string; exercicio: string };
   enderecoImovel: string; valorCompraVenda: string;
-  enquadramento: 'CCFGTS' | 'SBPE'; fgts36: boolean; usaFgts: boolean;
+  enquadramento: 'CCFGTS' | 'SBPE'; usaFgts: boolean;
   local: string; dia: string; mes: string; ano: string;
 };
 
@@ -61,11 +62,11 @@ export function valoresDoDamp(d: DadosDamp): string[] {
     ...Array.from({ length: 6 }, () => [CAIXA, VAZIO]).flat(), // 31–42 as outras modalidades
     CAIXA, // 43 à vista, sem financiamento
     x(ccfgts), // 44 CCFGTS/PMCMV
-    x(ccfgts && d.fgts36), x(ccfgts && !d.fgts36), // 45–46 36 meses de FGTS
+    'X', CAIXA, // 45–46 36 meses de FGTS: SEMPRE SIM (Fabio 14/12)
     CAIXA, x(ccfgts), // 47–48 já fui beneficiado com subsídio: NÃO
     CAIXA, // 49 Pró-Cotista
     x(!ccfgts), CAIXA, // 50–51 SBPE com uso do FGTS / SBPE do cônjuge
-    CAIXA, CAIXA, CAIXA, // 52–54 AMC e os 36 meses dela
+    CAIXA, 'X', CAIXA, // 52 AMC; 53–54 36 meses de FGTS: SEMPRE SIM (Fabio 14/12)
     CAIXA, 'X', // 55–56 FGTS Futuro: NÃO
     x(d.usaFgts), x(!d.usaFgts), // 57–58 utilização de conta vinculada do FGTS
     VAZIO, // 59 nº da operação — em branco (Fabio 14/12)
@@ -196,7 +197,6 @@ export async function dadosDoDamp(leadId: string, accountId: string, hoje = new 
   const local = textoDoLocal(await localDaAssinatura(leadId, cf, [])).toUpperCase();
   if (!local) return 'não achei a cidade/UF do cliente pro "Local" do DAMP';
   const ir = await irDosCompradores(accountId, cf, hoje);
-  const fgts3 = (st.dadosParticipantes?.fgts3 || {}) as Record<string, string>;
   const avisos: string[] = [];
   const pessoas: DadosDamp[] = [];
   for (const p of ps) {
@@ -223,7 +223,7 @@ export async function dadosDoDamp(leadId: string, accountId: string, hoje = new 
       profissao, municipioOcupacao: cidadeImovel, residencia, anos: idade.anos, meses: idade.meses,
       ir: { isento: i.isento, anoBase: i.anoBase, exercicio: i.exercicio },
       enderecoImovel, valorCompraVenda: valor,
-      enquadramento: mcmv ? 'CCFGTS' : 'SBPE', fgts36: fgts3[cpf] !== 'N', usaFgts,
+      enquadramento: mcmv ? 'CCFGTS' : 'SBPE', usaFgts,
       local, dia: String(hoje.getUTCDate()).padStart(2, '0'), mes: MESES[hoje.getUTCMonth()], ano: String(hoje.getUTCFullYear()),
     });
   }
@@ -261,6 +261,6 @@ export async function gerarDamp(accountId: string, leadId: string, opts: { por?:
   await prisma.$executeRaw`UPDATE "Lead" SET "customFields" = jsonb_set(COALESCE("customFields", '{}'::jsonb), '{_caixaDamp}', ${estado}::jsonb, true) WHERE id = ${leadId}`;
   const linhas = r.pessoas.map((d) => `• ${d.nome}: ${d.estadoCivil}${d.casado ? ` (${d.regime || 'regime ?'})` : d.uniaoEstavel ? ' — mantenho união estável' : ' — NÃO mantenho união estável'} · ${d.profissao || 'profissão ?'} em ${d.municipioOcupacao} · reside em ${d.residencia} há ${d.anos} anos e ${d.meses} meses · ${d.ir.isento ? 'isento do IR' : 'DIRPF'} ano base ${d.ir.anoBase}/exercício ${d.ir.exercicio}`);
   const d0 = r.pessoas[0];
-  await prisma.note.create({ data: { leadId, type: 'COMMENT', content: `📄 DAMP (MO29300 v039)${d0.usaFgts ? '' : ' OFF'} preenchido${opts.por ? ` a pedido de ${opts.por}` : ''} e salvo na pasta FORMULARIOS — ${feitos.length > 1 ? 'cada comprador assina o seu' : 'o cliente precisa assinar'}:\n${linhas.join('\n')}\nImóvel: ${d0.enderecoImovel} · Aquisição de imóvel concluído R$ ${d0.valorCompraVenda} · ${d0.enquadramento === 'CCFGTS' ? 'CCFGTS/PMCMV (36 meses de FGTS: ' + (d0.fgts36 ? 'SIM' : 'NÃO') + '; subsídio anterior: NÃO)' : 'SBPE com uso do FGTS'} · FGTS Futuro: NÃO · uso do FGTS: ${d0.usaFgts ? 'SIM (contas e nº da operação em branco pra equipe)' : 'NÃO'} · Não possuo imóvel · Não sou usufrutuário · ${d0.local}, ${d0.dia} de ${d0.mes} de ${d0.ano}${r.avisos.length ? `\n⚠️ ${r.avisos.join('\n⚠️ ')}` : ''}` } }).catch(() => {});
+  await prisma.note.create({ data: { leadId, type: 'COMMENT', content: `📄 DAMP (MO29300 v039)${d0.usaFgts ? '' : ' OFF'} preenchido${opts.por ? ` a pedido de ${opts.por}` : ''} e salvo na pasta FORMULARIOS — ${feitos.length > 1 ? 'cada comprador assina o seu' : 'o cliente precisa assinar'}:\n${linhas.join('\n')}\nImóvel: ${d0.enderecoImovel} · Aquisição de imóvel concluído R$ ${d0.valorCompraVenda} · ${d0.enquadramento === 'CCFGTS' ? 'CCFGTS/PMCMV (36 meses de FGTS: SIM; subsídio anterior: NÃO)' : 'SBPE com uso do FGTS'} · FGTS Futuro: NÃO · uso do FGTS: ${d0.usaFgts ? 'SIM (contas e nº da operação em branco pra equipe)' : 'NÃO'} · Não possuo imóvel · Não sou usufrutuário · ${d0.local}, ${d0.dia} de ${d0.mes} de ${d0.ano}${r.avisos.length ? `\n⚠️ ${r.avisos.join('\n⚠️ ')}` : ''}` } }).catch(() => {});
   return { chaves: feitos.map((f) => `damp:${f.ordem}`), arquivos: feitos.map((f) => f.nome), avisos: r.avisos };
 }
