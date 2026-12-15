@@ -4,7 +4,7 @@ import { prisma } from '../lib/prisma';
 
 /* ── DAMP — "Declaração para Enquadramento no Programa e Autorização para Movimentação… do FGTS" (MO29300 v039). Fabio 14/12, Windson (NPMCMV): "como é recurso
  * FGTS, ele precisa ter o DAMP feito, para enquadramento no MCMV"; sem saque do FGTS na compra é o "DAMP OFF"; "o CRM precisa fazer esse DAMP para encaminhar ao
- * cliente também". O CRM preenche o modelo Word da CAIXA (assets/caixa/MO29300039.docx — 86 campos de formulário do Word, na ordem abaixo), um por comprador,
+ * cliente também". O CRM só gera o DAMP OFF: "o DAMP faz parte da documentação de quem financia pelo MCMV e NÃO vai usar FGTS" (Fabio 14/12). O CRM preenche o modelo Word da CAIXA (assets/caixa/MO29300039.docx — 86 campos de formulário do Word, na ordem abaixo), um por comprador,
  * converte em PDF pelo Drive e guarda na pasta FORMULARIOS do card (o anterior vai pra FORMULARIOS ANTIGOS). O cliente assina pelo gov.br (caixa-assinaturas,
  * chave damp:N) e o assinado entra no dossiê do SICTD ("DAMP FGTS do Proponente-conjuge-coobrigado").
  * Regras do Fabio (14/12):
@@ -177,10 +177,12 @@ export async function dadosDoDamp(leadId: string, accountId: string, hoje = new 
   const cf = (l.customFields || {}) as Cf;
   if (!String(cf.link_pasta_drive || '').trim()) return 'O card não tem a pasta do Drive';
   const st = (cf._siopiProposta || {}) as Cf;
-  // Mesma regra da conferência do SICTD: MCMV é recurso FGTS; sem MCMV, o DAMP só vai com o FGTS na compra (SBPE com uso do FGTS).
+  // Fabio 14/12: "o DAMP faz parte da documentação de quem financia pelo MCMV e NÃO vai usar FGTS" — o CRM só gera o DAMP OFF (MCMV sem FGTS na compra).
+  // Com FGTS na compra, o DAMP sai do pedido do FGTS (nº da operação, contas), não deste formulário.
   const usaFgts = String(st.valores?.dados?.fgts || '') === 'S';
   const mcmv = /MCMV/i.test(`${st.complementar?.feito?.apolice || ''} ${st.sictdDocs?.dados?.modalidade || ''} ${st.sictd?.dados?.modalidade || ''}`);
-  if (!mcmv && !usaFgts) return 'o DAMP só vai quando a compra é MCMV (recurso FGTS) ou usa o FGTS — a proposta deste card não é nenhum dos dois';
+  if (!mcmv) return 'o CRM só gera o DAMP OFF, que é de quem financia pelo MCMV sem usar o FGTS — a proposta deste card não é MCMV';
+  if (usaFgts) return 'a proposta usa o FGTS na compra — o CRM só gera o DAMP OFF (MCMV sem FGTS); com FGTS o DAMP sai do pedido do FGTS';
   const cc = require('./caixa-cadastro.service') as typeof import('./caixa-cadastro.service');
   const ps = (cc.participantesDa(cf) as any[]).filter((p) => so(p.cpf).length === 11);
   if (!ps.length) return 'o card não tem os compradores com CPF (ficha de cadastro)';

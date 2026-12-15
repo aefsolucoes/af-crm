@@ -385,7 +385,7 @@ router.post('/:leadId/mo30844', requirePermission('funnel_manage'), async (req: 
   if (erro) return res.status(400).json({ error: erro });
   res.json({ ok: true });
 });
-// DAMP (MO29300) preenchido pelo CRM, um por comprador → pasta FORMULARIOS (Fabio 14/12: MCMV é recurso FGTS; sem saque é o "DAMP OFF"). `assinar: true` manda em
+// DAMP OFF (MO29300) preenchido pelo CRM, um por comprador → pasta FORMULARIOS (Fabio 14/12: só de quem financia pelo MCMV e NÃO usa o FGTS). `assinar: true` manda em
 // seguida ao cliente pra assinar pelo gov.br (só os DAMPs; os formulários que já voltaram assinados continuam guardados). `previa: true` só devolve os PDFs.
 router.post('/:leadId/damp', requirePermission('funnel_manage'), async (req: AuthRequest, res: Response) => {
   const por = await nomeDe(req);

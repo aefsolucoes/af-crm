@@ -104,9 +104,9 @@ export function PropostaSiopiPanel({ leadId, onDone }: { leadId: string; /** Rec
     } finally { setBusy(null); }
   }
 
-  /** DAMP (MO29300) de cada comprador → pasta FORMULARIOS; depois, se a equipe quiser, vai ao cliente pra assinar pelo gov.br (Fabio 14/12: MCMV é recurso FGTS). */
+  /** DAMP OFF (MO29300) de cada comprador → pasta FORMULARIOS; depois, se a equipe quiser, vai ao cliente pra assinar pelo gov.br (Fabio 14/12: só MCMV sem FGTS na compra). */
   async function gerarDamp() {
-    if (!window.confirm('Gerar o DAMP (MO29300) de cada comprador e salvar na pasta FORMULARIOS?\n\nMCMV é recurso FGTS: o DAMP vai pro enquadramento. Sem saque do FGTS na compra, sai o DAMP OFF.')) return;
+    if (!window.confirm('Gerar o DAMP OFF (MO29300) de cada comprador e salvar na pasta FORMULARIOS?\n\nO DAMP OFF é de quem financia pelo MCMV sem usar o FGTS.')) return;
     setBusy('damp');
     try {
       const { data } = await api.post(`/api/caixa-cadastro/${leadId}/damp`);
@@ -235,7 +235,7 @@ export function PropostaSiopiPanel({ leadId, onDone }: { leadId: string; /** Rec
           <FolderUp className="h-3 w-3" /> {busy === 'sictdDocs' ? 'Pedindo…' : dossieSalvo ? 'Dossiê SICTD salvo ✓' : 'Criar dossiê SICTD'}
         </button>
         <button onClick={gerarDamp} disabled={!!busy}
-          title="O CRM preenche o DAMP (MO29300) de cada comprador e salva na pasta FORMULARIOS; depois pergunta se manda ao cliente pra assinar pelo gov.br"
+          title="O CRM preenche o DAMP OFF (MO29300) de cada comprador — MCMV sem FGTS — e salva na pasta FORMULARIOS; depois pergunta se manda ao cliente pra assinar pelo gov.br"
           className="inline-flex items-center gap-1 rounded border border-blue-200 bg-blue-50 px-2 py-1 text-[11px] font-medium text-[#005CA9] hover:bg-blue-100 disabled:opacity-50">
           <FilePen className="h-3 w-3" /> {busy === 'damp' ? 'Gerando…' : 'DAMP'}
         </button>
