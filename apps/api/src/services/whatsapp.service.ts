@@ -268,12 +268,32 @@ export async function deleteMetaTemplate(accountId: string, name: string, depart
  *  — sem isso, o mesmo número gravado com/sem o 9 vira dois contatos
  *  diferentes pro sistema (já aconteceu: telefone_1 salvo sem essa
  *  normalização criou um Contact duplicado). */
-export function normalizeBrazilianWhatsAppPhone(to: string): string {
-  let phone = to.replace(/\D/g, '');
+/**
+ *  NÚMERO ESTRANGEIRO (Fabio 15/12, cliente na Espanha: +34 6XX XXX XXX): antes todo número de 11 dígitos ganhava o 55 — o "34 6…" virava
+ *  "55 34 6…", a Meta recusava como inexistente (131026) e o card ia pra Perdidos. Agora:
+ *  - escrito com "+" ou "00" (ou `e164: true`, como o `from` dos webhooks da Meta, que sempre vem com o DDI): vale o DDI que veio; só o 55 passa pelas regras do Brasil;
+ *  - 11 dígitos sem o 9 na 3ª posição não é celular brasileiro (celular BR = DDD + 9 + 8 dígitos), nem 10/11 dígitos que não começam por um DDD
+ *    que existe (56 9… = Chile): é estrangeiro já com o DDI, fica como está;
+ *  - "55" + 11 dígitos sem o 9 na 5ª posição é estrangeiro que ganhou o 55 por engano (contatos gravados até 15/12): tira o 55;
+ *  - um "0" na frente (0 + DDD, costume no Brasil; ou 0 + DDI) cai.
+ *  Limite conhecido: estrangeiro de 11 dígitos que começa por um DDD que existe e tem 9 na 3ª posição (Peru 51 9…), gravado sem "+", ainda é lido como brasileiro. */
+const DDDS_BR = new Set('11 12 13 14 15 16 17 18 19 21 22 24 27 28 31 32 33 34 35 37 38 41 42 43 44 45 46 47 48 49 51 53 54 55 61 62 63 64 65 66 67 68 69 71 73 74 75 77 79 81 82 83 84 85 86 87 88 89 91 92 93 94 95 96 97 98 99'.split(' '));
+export function normalizeBrazilianWhatsAppPhone(to: string, opts?: { e164?: boolean }): string {
+  const raw = String(to ?? '').trim();
+  let phone = raw.replace(/\D/g, '');
+  let internacional = !!opts?.e164 || raw.startsWith('+');
+  if (/^00[1-9]/.test(phone)) { phone = phone.slice(2); internacional = true; }
+  else if (!internacional && /^0[1-9]/.test(phone) && (phone.length === 11 || phone.length === 12)) phone = phone.slice(1);
 
-  if (phone.length === 10 || phone.length === 11) {
-    phone = `55${phone}`;
+  if (internacional) {
+    if (!phone.startsWith('55')) return phone;
+  } else {
+    if (phone.length === 10 || phone.length === 11) {
+      if (!DDDS_BR.has(phone.slice(0, 2)) || (phone.length === 11 && phone[2] !== '9')) return phone;
+      phone = `55${phone}`;
+    }
   }
+  if (phone.length === 13 && phone.startsWith('55') && phone[4] !== '9') return phone.slice(2);
 
   if (phone.length === 12 && phone.startsWith('55')) {
     const local = phone.slice(4); // 8 dígitos locais (ex: 84549012)
@@ -284,6 +304,22 @@ export function normalizeBrazilianWhatsAppPhone(to: string): string {
   }
 
   return phone;
+}
+
+/** Telefone já normalizado (só dígitos, com DDI) pra mostrar no card: Brasil "(61) 99999-9999"; estrangeiro "+34612345678" (antes saía "(34) 61234-5678", parecendo DDD de MG). */
+export function formatWhatsAppPhoneDisplay(e164Digits: string): string {
+  const d = String(e164Digits ?? '').replace(/\D/g, '');
+  if (d.startsWith('55') && (d.length === 12 || d.length === 13)) {
+    const l = d.slice(2);
+    return l.length === 11 ? `(${l.slice(0, 2)}) ${l.slice(2, 7)}-${l.slice(7)}` : `(${l.slice(0, 2)}) ${l.slice(2, 6)}-${l.slice(6)}`;
+  }
+  return `+${d}`;
+}
+
+/** Forma ERRADA com que um número estrangeiro ficou gravado até 15/12 ("55" + número com DDI) — pra achar o contato antigo em vez de abrir card novo. null pra número do Brasil. */
+export function legacyBrPrefixedPhone(e164Digits: string): string | null {
+  const d = String(e164Digits ?? '').replace(/\D/g, '');
+  return d && !d.startsWith('55') ? `55${d}` : null;
 }
 
 /** Traduz/explica os erros mais comuns que a Meta devolve — o texto original
@@ -704,14 +740,9 @@ export async function getOrCreateWhatsAppPipeline(accountId: string, _department
   return getOrCreateInboxPipeline(accountId);
 }
 
-// Format phone for display: "5561999990000" → "(61) 99999-0000"
+// Format phone for display: "5561999990000" → "(61) 99999-0000"; estrangeiro "34612345678" → "+34612345678" (`raw` é o `from` da Meta, sempre com o DDI).
 function formatPhoneDisplay(raw: string): string {
-  const d = raw.replace(/\D/g, '');
-  // Remove country code 55 if present
-  const local = d.startsWith('55') && d.length >= 12 ? d.slice(2) : d;
-  if (local.length === 11) return `(${local.slice(0,2)}) ${local.slice(2,7)}-${local.slice(7)}`;
-  if (local.length === 10) return `(${local.slice(0,2)}) ${local.slice(2,6)}-${local.slice(6)}`;
-  return `+${raw}`;
+  return formatWhatsAppPhoneDisplay(normalizeBrazilianWhatsAppPhone(raw, { e164: true }));
 }
 
 // Processa callbacks de status (sent → delivered → read)
@@ -876,21 +907,30 @@ export async function resolveContactAndLeadByPhone(
   // meio dos últimos 8 dígitos, então NUNCA é substring de verdade).
   // Resultado: um card novo nascia pra cada variação, cliente duplicado.
   // Agora compara pelas DUAS formas (com e sem o 9º dígito).
-  const normalizedFrom = normalizeBrazilianWhatsAppPhone(from);
+  const normalizedFrom = normalizeBrazilianWhatsAppPhone(from, { e164: true });
   const withoutNinthDigit = normalizedFrom.length === 13 && normalizedFrom.startsWith('55')
     ? normalizedFrom.slice(0, 4) + normalizedFrom.slice(5)
     : normalizedFrom;
+  // Número estrangeiro gravado até 15/12 com um 55 na frente (ver normalizeBrazilianWhatsAppPhone): acha o contato antigo e corrige o número dele.
+  const legado = legacyBrPrefixedPhone(normalizedFrom);
   let contact = await prisma.contact.findFirst({
     where: {
       accountId,
       OR: [
         { whatsappPhone: normalizedFrom },
         { whatsappPhone: withoutNinthDigit },
+        ...(legado ? [{ whatsappPhone: legado }] : []),
         { phone: { contains: from.slice(-8) } },
       ],
     },
     include: { leads: { take: 1, orderBy: { updatedAt: 'desc' } } },
   });
+  if (contact && legado && contact.whatsappPhone === legado) {
+    const mesmoNumero = (contact.phone || '').replace(/\D/g, '') === normalizedFrom;
+    await prisma.contact.update({ where: { id: contact.id }, data: { whatsappPhone: normalizedFrom, ...(mesmoNumero ? { phone: formattedPhone } : {}) } }).catch(() => {});
+    contact = { ...contact, whatsappPhone: normalizedFrom, ...(mesmoNumero ? { phone: formattedPhone } : {}) };
+    console.log(`[WhatsApp] contato ${contact.id}: número estrangeiro sem o 55 errado`);
+  }
 
   if (!contact) {
     // Grava sempre normalizado (com o 9º dígito) — mesmo formato que o

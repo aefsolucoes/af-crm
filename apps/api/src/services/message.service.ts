@@ -1,6 +1,6 @@
 import { PrismaClient, Direction, Channel } from '@prisma/client';
 import { prisma } from '../lib/prisma';
-import { sendWhatsAppMessage, sendWhatsAppTemplateMessage, sendWhatsAppButtonsMessage, sendWhatsAppCtaUrlMessage, sendWhatsAppReaction, sendWhatsAppMedia } from './whatsapp.service';
+import { sendWhatsAppMessage, sendWhatsAppTemplateMessage, sendWhatsAppButtonsMessage, sendWhatsAppCtaUrlMessage, sendWhatsAppReaction, sendWhatsAppMedia, normalizeBrazilianWhatsAppPhone, formatWhatsAppPhoneDisplay } from './whatsapp.service';
 import { downloadDriveFile } from './google.service';
 import { sendGenericEmail } from './email.service';
 import { normalizeClientName } from '../lib/text';
@@ -118,19 +118,14 @@ export async function createMessage(data: {
   });
 }
 
-/** Só dígitos, e garante DDI 55 (Brasil) para números locais */
+/** Só dígitos, com DDI: Brasil ganha o 55 (e o 9º dígito); estrangeiro (+34…) fica com o DDI dele (Fabio 15/12) — mesma regra do envio. */
 function normalizeBRPhone(raw: string): string {
-  let digits = raw.replace(/\D/g, '');
-  if (digits.length <= 11 && !digits.startsWith('55')) digits = '55' + digits;
-  return digits;
+  return normalizeBrazilianWhatsAppPhone(raw);
 }
 
-/** Formata para exibição no card: (61) 99999-9999 */
+/** Formata para exibição no card: (61) 99999-9999; estrangeiro +34612345678 */
 function formatPhoneDisplay(digits: string): string {
-  const d = digits.startsWith('55') ? digits.slice(2) : digits;
-  if (d.length === 11) return `(${d.slice(0, 2)}) ${d.slice(2, 7)}-${d.slice(7)}`;
-  if (d.length === 10) return `(${d.slice(0, 2)}) ${d.slice(2, 6)}-${d.slice(6)}`;
-  return `+${digits}`;
+  return formatWhatsAppPhoneDisplay(digits);
 }
 
 /**

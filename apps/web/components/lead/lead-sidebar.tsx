@@ -65,6 +65,8 @@ const BUILTIN_MAIN_KEYS = new Set(BUILTIN_MAIN_FIELDS.map((f) => f.key));
 type FieldValue = string | number | null | undefined;
 
 function maskPhone(value: string): string {
+  // Número estrangeiro (Fabio 15/12, cliente na Espanha): começando com "+", fica "+DDI número" sem a máscara do Brasil (que cortava em 11 dígitos).
+  if (value.trim().startsWith('+')) return '+' + value.replace(/\D/g, '').slice(0, 15);
   const d = value.replace(/\D/g, '').slice(0, 11);
   if (d.length <= 10) return d.replace(/(\d{2})(\d{4})(\d{0,4})/, '($1) $2-$3').replace(/-$/, '');
   return d.replace(/(\d{2})(\d{5})(\d{0,4})/, '($1) $2-$3').replace(/-$/, '');

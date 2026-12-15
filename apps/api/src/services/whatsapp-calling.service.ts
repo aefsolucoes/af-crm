@@ -408,9 +408,10 @@ export async function handleCallPermissionReply(msg: any, accountId: string, io:
     const expirationTimestamp = reply?.expiration_timestamp as number | string | undefined;
 
     const from = msg.from as string;
-    const normalizedFrom = normalizeBrazilianWhatsAppPhone(from);
+    const normalizedFrom = normalizeBrazilianWhatsAppPhone(from, { e164: true });
+    const legado = normalizedFrom.startsWith('55') ? null : `55${normalizedFrom}`; // estrangeiro gravado com o 55 errado até 15/12
     const contact = await prisma.contact.findFirst({
-      where: { accountId, OR: [{ whatsappPhone: normalizedFrom }, { phone: { contains: from.slice(-8) } }] },
+      where: { accountId, OR: [{ whatsappPhone: normalizedFrom }, ...(legado ? [{ whatsappPhone: legado }] : []), { phone: { contains: from.slice(-8) } }] },
     });
     if (!contact) {
       console.warn('[Calling] call_permission_reply de telefone sem Contact:', from);

@@ -7,7 +7,7 @@ import { loadPerms } from '../middleware/permission';
 import { validate } from '../middleware/validate';
 import { getLeads, getLeadById, createLead, updateLead, updateLeadStage, deleteLead, mergeLeadsBySameContact, mergeLeadPair } from '../services/lead.service';
 import { getScopeDepartmentIds, getOrCreateInboxPipeline } from '../services/department.service';
-import { normalizeBrazilianWhatsAppPhone } from '../services/whatsapp.service';
+import { normalizeBrazilianWhatsAppPhone, formatWhatsAppPhoneDisplay } from '../services/whatsapp.service';
 import { normalizeClientName, roundUpToThousand } from '../lib/text';
 import { runAutomations } from '../services/automation.service';
 import { logActivity } from '../services/activity.service';
@@ -15,12 +15,9 @@ import { trackLeadChanges, listLeadChanges, revertLeadChange } from '../services
 import { MONTH_NAMES_PT, currentMonthNamePT, getOrCreateNamedPipeline, moveLeadToPerdidos } from '../services/named-pipeline.service';
 import { commissionRatePct, commissionAmount, propostaSeguida, pagadorComissao, producaoPorPagador, chaveProducao } from '../services/commission.service';
 
-/** Formata um telefone BR (com DDI 55) pra exibição. */
+/** Formata um telefone (com DDI) pra exibição: Brasil "(61) 99999-9999"; estrangeiro "+34612345678". */
 function formatPhoneDisplay(e164Digits: string): string {
-  const d = e164Digits.startsWith('55') ? e164Digits.slice(2) : e164Digits;
-  if (d.length === 11) return `(${d.slice(0, 2)}) ${d.slice(2, 7)}-${d.slice(7)}`;
-  if (d.length === 10) return `(${d.slice(0, 2)}) ${d.slice(2, 6)}-${d.slice(6)}`;
-  return `+${e164Digits}`;
+  return formatWhatsAppPhoneDisplay(e164Digits);
 }
 
 const router = Router();
@@ -1119,7 +1116,7 @@ router.patch('/:id/custom-fields', async (req: AuthRequest, res: Response) => {
         // Mesma normalização do envio (inclui o 9º dígito quando falta) —
         // sem isso, o mesmo número gravado sem o 9 aqui e com o 9 em outro
         // lugar vira contato duplicado pro sistema (já aconteceu).
-        const e164 = normalizeBrazilianWhatsAppPhone(digits);
+        const e164 = normalizeBrazilianWhatsAppPhone(tel1); // o texto como veio: "+34…" vale como número estrangeiro
         if (lead.contactId) {
           const contact = await prisma.contact.findUnique({ where: { id: lead.contactId }, select: { phone: true } });
           if (!contact?.phone?.trim()) {
@@ -1182,7 +1179,7 @@ router.patch('/:id/phone', async (req: AuthRequest, res: Response) => {
     // Mesma normalização usada no envio (inclui o 9º dígito quando falta) —
     // sem isso, o mesmo número gravado de formas diferentes vira contato
     // duplicado (já aconteceu).
-    const e164 = normalizeBrazilianWhatsAppPhone(rawDigits);
+    const e164 = normalizeBrazilianWhatsAppPhone(String(phone)); // com o "+", se veio: número estrangeiro (Fabio 15/12)
     const telDisplay = formatPhoneDisplay(e164);
     const cf = { ...((lead.customFields as any) || {}), telefone_1: telDisplay };
 
