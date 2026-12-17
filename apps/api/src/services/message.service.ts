@@ -350,7 +350,8 @@ export async function sendOutboundWhatsAppTemplate(params: {
   if (!result.success) return { success: false, error: result.error || 'Falha ao enviar template' };
 
   const message = await createMessage({
-    content: previewText,
+    // Template com imagem no topo: a conversa mostra que foi com imagem (o arquivo fica no template).
+    content: result.withImage && !previewText.startsWith('🖼️') ? `🖼️ [imagem]\n${previewText}` : previewText,
     direction: 'OUTBOUND',
     channel: 'WHATSAPP',
     leadId,
@@ -695,7 +696,14 @@ export async function getConversations(accountId: string, scopeDepartmentIds: st
            p."departmentId",
            c.id AS c_id, c.name AS c_name, c."whatsappPhone" AS c_wa, c.phone AS c_phone,
            lm.id AS m_id, lm.content AS m_content, lm."createdAt" AS m_at, lm.channel AS m_channel, lm.direction AS m_direction,
-           COALESCE(u.n, 0)::int AS unread
+           COALESCE(u.n, 0)::int AS unread,
+           -- Aba "Remarketing" (Fabio 17/12: o disparo não pode empurrar pra baixo quem a equipe já está atendendo): desde que o card entrou no
+           -- remarketing já saiu mensagem nossa e o cliente NUNCA respondeu. Respondeu uma vez → volta pra lista normal de vez.
+           CASE WHEN l."customFields"->>'_rmkStartedAt' ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}'
+                THEN lm.direction = 'OUTBOUND' AND lm."createdAt" >= ((l."customFields"->>'_rmkStartedAt')::timestamptz AT TIME ZONE 'UTC')
+                     AND NOT EXISTS (SELECT 1 FROM "Message" mi WHERE mi."leadId" = l.id AND mi.direction = 'INBOUND'
+                                       AND mi."createdAt" >= ((l."customFields"->>'_rmkStartedAt')::timestamptz AT TIME ZONE 'UTC'))
+                ELSE false END AS rmk
       FROM "Lead" l
       JOIN "Pipeline" p ON p.id = l."pipelineId"
       LEFT JOIN "Contact" c ON c.id = l."contactId"
@@ -748,6 +756,7 @@ export async function getConversations(accountId: string, scopeDepartmentIds: st
     messages: [{ id: r.m_id as string, content: r.m_content as string, createdAt: r.m_at as Date, channel: r.m_channel as string, direction: r.m_direction as string }],
     _count: { messages: r.unread as number },
     usedNumberIds: usedNumbersByLead.get(r.id) || [],
+    remarketing: r.rmk === true,
   }));
 
   // Restrição por número: um lead que nunca usou WhatsApp
@@ -807,6 +816,8 @@ export async function getInboxSectors(accountId: string, scopeDepartmentIds: str
     { key: 'all', label: 'Todas as conversas', unread: leads.length },
     ...departments.map((d) => ({ key: d.id, label: d.name, unread: count(d.id) })),
     { key: 'none', label: 'Caixa de Entrada', unread: count(null) },
+    // Conversas do remarketing ainda sem resposta (ver getConversations, coluna rmk) — sem contador: são só mensagens nossas.
+    { key: 'remarketing', label: 'Remarketing', unread: 0 },
   ];
 }
 

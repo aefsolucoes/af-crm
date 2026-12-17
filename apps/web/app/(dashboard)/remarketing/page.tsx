@@ -10,19 +10,21 @@ import { toast } from '@/components/ui/toast';
 import { useAuthStore } from '@/store/auth.store';
 import { Megaphone, Pause, Play, ShieldCheck } from 'lucide-react';
 import api from '@/lib/api';
+import { TemplateImage } from '@/components/settings/template-image';
 
 /* Remarketing por WhatsApp — ver apps/api/src/services/remarketing.service.ts.
  * Rodízio de 3 templates, um a cada 7 dias; sem resposta depois da 3ª, Perdido. */
 
 interface StageOption { id: string; name: string; department: string; eligible: number; skipped: number; }
+interface TplOption { name: string; category: string; body: string; footer: string | null; buttons: string[]; image: 'crm' | 'meta' | null; imageLink: string | null; }
 interface Row {
-  id: string; name: string; department: string; stage: string; step: number; active: boolean; paused: boolean;
+  id: string; name: string; department: string; stage: string; step: number; total?: number; templates?: string[]; active: boolean; paused: boolean;
   end: string | null; startedAt: string; lastAt: string | null; nextAt: string | null;
   repliedAt?: string | null; replyText?: string | null;
 }
 interface Status {
   rows: Row[];
-  summary: { active: number; paused: boolean; waitingFirst: number; byStep: number[]; replied: number; lost: number; other: number; sentToday: number };
+  summary: { active: number; paused: boolean; waitingFirst: number; byStep: number[]; replied: number; lost: number; other: number; sentToday: number; sequences?: string[][] };
   rules: { templates: string[]; intervalDays: number; dailyFirstSends: number; window: string };
   quality: { quality: string | null; tier: string | null; phone: string | null };
 }
@@ -40,6 +42,28 @@ const END_LABEL: Record<string, string> = {
   ganho: 'Ganho', 'sem nome': 'Sem nome válido', 'erro no envio': 'Erro no envio',
   'bloqueou marketing': 'Bloqueou mensagens de marketing', 'sem WhatsApp': 'Número sem WhatsApp',
 };
+
+/** Prévia da mensagem como o cliente vê no WhatsApp (Fabio 17/12: "mostra as mensagens a ser disparadas"). {{1}} = primeiro nome do cliente. */
+function MsgPreview({ t, n }: { t: TplOption | undefined; n: number }) {
+  if (!t) return null;
+  return (
+    <div className="rounded-xl bg-[#efeae2] p-3 w-full sm:w-72 flex-shrink-0">
+      <div className="text-[11px] text-slate-500 mb-1.5">{n}ª mensagem · <span className="font-mono">{t.name}</span></div>
+      <div className="bg-white rounded-lg rounded-tl-none shadow-sm px-2.5 py-2 text-[13px] text-slate-800">
+        {t.image && <TemplateImage name={t.name} link={t.imageLink} className="mb-2" />}
+        <p className="whitespace-pre-wrap leading-relaxed">
+          {t.body.split(/(\{\{\s*1\s*\}\})/g).map((part, i) => (/^\{\{/.test(part)
+            ? <span key={i} title="Primeiro nome do cliente" className="bg-emerald-100 text-emerald-800 rounded px-1 font-medium">Maria</span>
+            : <span key={i}>{part}</span>))}
+        </p>
+        {t.footer && <p className="mt-1 text-[11px] text-slate-400">{t.footer}</p>}
+      </div>
+      {t.buttons.map((b, i) => (
+        <div key={i} className="mt-1 bg-white rounded-lg shadow-sm py-1.5 text-center text-[13px] font-medium text-sky-600">{b}</div>
+      ))}
+    </div>
+  );
+}
 
 function fmtDateTime(d: string | null | undefined): string {
   if (!d) return '—';
@@ -64,6 +88,15 @@ export default function RemarketingPage() {
     queryKey: ['remarketing-stages'],
     queryFn: async () => (await api.get('/api/remarketing/stages')).data,
   });
+  const { data: tplData } = useQuery<{ templates: TplOption[]; defaults: string[] }>({
+    queryKey: ['remarketing-templates'],
+    queryFn: async () => (await api.get('/api/remarketing/templates')).data,
+    staleTime: 5 * 60_000,
+  });
+  const tplByName = useMemo(() => new Map((tplData?.templates || []).map((t) => [t.name, t])), [tplData]);
+  // Sequência da próxima rodada: 1ª obrigatória, 2ª e 3ª opcionais (uma a cada 7 dias). Começa com a padrão.
+  const [seq, setSeq] = useState<string[] | null>(null);
+  const seqNow = seq || tplData?.defaults || [];
   const [selected, setSelected] = useState<string[]>([]);
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -87,7 +120,7 @@ export default function RemarketingPage() {
   async function start() {
     setBusy(true);
     try {
-      const { data } = await api.post('/api/remarketing/start', { stageIds: selected });
+      const { data } = await api.post('/api/remarketing/start', { stageIds: selected, templates: seqNow.filter(Boolean) });
       toast(`${data.started} cliente(s) entraram no remarketing`, 'success');
       setSelected([]);
       setConfirming(false);
@@ -157,9 +190,18 @@ export default function RemarketingPage() {
               ))}
             </div>
             {s.paused && <p className="mt-3 text-xs text-amber-600">Envios pausados — ninguém recebe mensagem até retomar.</p>}
+            {(s.sequences || []).map((sq) => (
+              <div key={sq.join('|')} className="mt-3">
+                <div className="text-xs font-medium text-slate-500 mb-1.5">Mensagens deste rodízio</div>
+                <div className="flex flex-col sm:flex-row gap-2 overflow-x-auto pb-1">
+                  {sq.map((name, i) => <MsgPreview key={name + i} t={tplByName.get(name)} n={i + 1} />)}
+                </div>
+              </div>
+            ))}
             <p className="mt-3 text-xs text-slate-400">
-              Ordem: {status!.rules.templates.join(' → ')}, uma a cada {status!.rules.intervalDays} dias. Envia {status!.rules.window}, até {status!.rules.dailyFirstSends} primeiras mensagens por dia. Enviadas hoje: {s.sentToday}.
-              Respondeu qualquer coisa, mudou de estágio ou virou Ganho/Perdido: sai do rodízio. Sem resposta 7 dias depois da 3ª: vai pra Perdido.
+              Uma mensagem a cada {status!.rules.intervalDays} dias. Envia {status!.rules.window}, até {status!.rules.dailyFirstSends} primeiras mensagens por dia. Enviadas hoje: {s.sentToday}.
+              Respondeu qualquer coisa, mudou de estágio ou virou Ganho/Perdido: sai do rodízio. Sem resposta 7 dias depois da última: vai pra Perdido.
+              Na Inbox, quem recebeu e ainda não respondeu fica na aba Remarketing.
             </p>
           </div>
         )}
@@ -191,8 +233,35 @@ export default function RemarketingPage() {
                 </div>
               ))}
             </div>
+            <div className="mt-4 pt-3 border-t border-af-border">
+              <div className="text-xs font-medium text-slate-500 mb-1">Mensagens que vão ser disparadas</div>
+              <p className="text-xs text-slate-400 mb-2">Templates aprovados pela Meta. Pra mandar com imagem, crie o template com imagem em Templates → WhatsApp (Meta) e escolha aqui depois de aprovado.</p>
+              <div className="flex flex-col sm:flex-row gap-3 overflow-x-auto pb-1">
+                {[0, 1, 2].map((i) => (
+                  <div key={i} className="flex flex-col gap-2">
+                    <select
+                      value={seqNow[i] || ''}
+                      disabled={i > 0 && !seqNow[i - 1]}
+                      onChange={(e) => {
+                        const next = [...seqNow];
+                        next[i] = e.target.value;
+                        // Tirou uma: as de depois também saem (sem buraco na sequência).
+                        setSeq(e.target.value ? next : next.slice(0, i));
+                      }}
+                      className="w-full sm:w-72 px-2 py-1.5 text-xs border border-af-border rounded-lg bg-white disabled:opacity-40"
+                    >
+                      {i > 0 && <option value="">— sem {i + 1}ª mensagem —</option>}
+                      {(tplData?.templates || []).map((t) => (
+                        <option key={t.name} value={t.name}>{t.image ? '🖼️ ' : ''}{t.name}</option>
+                      ))}
+                    </select>
+                    <MsgPreview t={tplByName.get(seqNow[i])} n={i + 1} />
+                  </div>
+                ))}
+              </div>
+            </div>
             <div className="mt-4 flex items-center justify-end">
-              <Button onClick={() => setConfirming(true)} disabled={total === 0}>
+              <Button onClick={() => setConfirming(true)} disabled={total === 0 || !seqNow[0]}>
                 <Megaphone size={14} /> Iniciar para {total} cliente(s)
               </Button>
             </div>
@@ -237,7 +306,7 @@ export default function RemarketingPage() {
                 </thead>
                 <tbody className="divide-y divide-af-border">
                   {rows.map((r) => (
-                    <tr key={r.id} className="hover:bg-slate-50 cursor-pointer transition-colors" onClick={() => router.push(`/inbox?leadId=${r.id}`)}>
+                    <tr key={r.id} className="hover:bg-slate-50 cursor-pointer transition-colors" onClick={() => router.push(`/inbox?${r.active && filter !== 'responderam' ? 'setor=remarketing&' : ''}leadId=${r.id}`)}>
                       <td className="px-4 py-2.5 font-medium text-slate-800">{r.name}</td>
                       <td className="px-4 py-2.5 text-slate-500 text-xs">{r.department} · {r.stage}</td>
                       {filter === 'responderam' ? (
@@ -247,9 +316,9 @@ export default function RemarketingPage() {
                         </>
                       ) : (
                         <>
-                          <td className="px-4 py-2.5 text-slate-600">{r.step}/3</td>
+                          <td className="px-4 py-2.5 text-slate-600">{r.step}/{r.total || 3}</td>
                           <td className="px-4 py-2.5 text-slate-500 text-xs">{fmt(r.lastAt)}</td>
-                          <td className="px-4 py-2.5 text-slate-500 text-xs">{r.active ? (r.step === 0 ? 'na fila' : r.step >= 3 ? `${fmt(r.nextAt)} (Perdido)` : fmt(r.nextAt)) : '—'}</td>
+                          <td className="px-4 py-2.5 text-slate-500 text-xs">{r.active ? (r.step === 0 ? 'na fila' : r.step >= (r.total || 3) ? `${fmt(r.nextAt)} (Perdido)` : fmt(r.nextAt)) : '—'}</td>
                           <td className="px-4 py-2.5 text-xs">
                         {r.active
                           ? <span className={r.paused ? 'text-amber-600' : 'text-emerald-600'}>{r.paused ? 'Pausado' : 'No rodízio'}</span>
@@ -271,9 +340,9 @@ export default function RemarketingPage() {
           <div className="space-y-3 text-sm text-slate-600">
             <p><strong>{total} cliente(s)</strong> vão entrar no rodízio:</p>
             <ul className="list-disc pl-5 space-y-1 text-xs">
-              <li>1ª mensagem: {status?.rules.templates[0]} — sai hoje (ou no próximo horário de envio), aos poucos, até {status?.rules.dailyFirstSends} por dia.</li>
-              <li>2ª e 3ª ({status?.rules.templates.slice(1).join(', ')}): uma a cada {status?.rules.intervalDays} dias.</li>
-              <li>Sem resposta 7 dias depois da 3ª: o card vai pra Perdido ("sem retorno no remarketing").</li>
+              <li>1ª mensagem: {seqNow[0]} — sai hoje (ou no próximo horário de envio), aos poucos, até {status?.rules.dailyFirstSends} por dia.</li>
+              {seqNow.filter(Boolean).length > 1 && <li>Depois: {seqNow.filter(Boolean).slice(1).join(', ')} — uma a cada {status?.rules.intervalDays} dias.</li>}
+              <li>Sem resposta {status?.rules.intervalDays} dias depois da última: o card vai pra Perdido ("sem retorno no remarketing").</li>
               <li>Respondeu, tocou num botão ou mudou de estágio: sai do rodízio.</li>
             </ul>
             <p className="text-xs text-slate-400">Cada mensagem de marketing é cobrada pela Meta.</p>

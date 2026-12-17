@@ -83,13 +83,15 @@ interface ConversationListProps {
    *  nunca como "nenhuma conversa" (some a lista inteira e parece perda de dados). */
   loadError?: boolean;
   onRetry?: () => void;
+  /** Onde a busca procura (padrão: as próprias conversas) — a Inbox passa o funil inteiro, com as do remarketing, que ficam fora da lista. */
+  searchPool?: Conversation[];
 }
 
 // 'ALL' | 'UNREAD' | 'CALL' — conversas de grupo nunca aparecem em nenhuma aba (ver isGroupConversation).
 // CALL = clientes que permitiram ligação pelo WhatsApp (pedido do Fabio 26/09).
 type Filter = 'ALL' | 'UNREAD' | 'CALL';
 
-export function ConversationList({ conversations, selectedId, onSelect, loading, loadError, onRetry }: ConversationListProps) {
+export function ConversationList({ conversations, selectedId, onSelect, loading, loadError, onRetry, searchPool }: ConversationListProps) {
   const [filter, setFilter] = useState<Filter>('ALL');
   const [search, setSearch] = useState('');
 
@@ -165,7 +167,7 @@ export function ConversationList({ conversations, selectedId, onSelect, loading,
     return () => clearTimeout(t);
   }, [q]);
 
-  const filtered = conversations
+  const filtered = (q && searchPool ? searchPool : conversations)
     .filter((c) => {
       // Busca por nome ou número — vale sobre qualquer filtro.
       if (q) {

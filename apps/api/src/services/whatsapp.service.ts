@@ -196,6 +196,8 @@ export async function createMetaTemplate(accountId: string, params: {
   /** Exemplo de cada variável do corpo ({{1}}, {{2}}…), na ordem. Obrigatório
    *  quando o corpo tem variável — ver buildBodyExample. */
   bodyExamples?: string[];
+  /** Imagem no topo (MARKETING/UTILITY) — base64 sem o prefixo "data:". Ver uploadTemplateSampleImage. */
+  headerImage?: { base64: string; mimeType: string; fileName?: string } | null;
 }, departmentId?: string | null): Promise<any> {
   const config = await getWhatsAppConfig(accountId, departmentId);
   if (!config?.accessToken) throw new Error('Configure o Access Token primeiro (aba API Oficial).');
@@ -225,10 +227,24 @@ export async function createMetaTemplate(accountId: string, params: {
     if (buttonsComponent) components.push(buttonsComponent);
   }
 
+  // Imagem no topo (Fabio 17/12): a Meta pede um exemplo subido pela API de upload do app (header_handle).
+  let image: { buffer: Buffer; mimeType: string; fileName: string } | null = null;
+  if (params.headerImage?.base64 && category !== 'AUTHENTICATION') {
+    const mimeType = String(params.headerImage.mimeType || '').toLowerCase();
+    if (!/^image\/(jpeg|png)$/.test(mimeType)) throw new Error('A imagem precisa ser JPG ou PNG (é o que a Meta aceita no topo do template).');
+    const buffer = Buffer.from(params.headerImage.base64.replace(/^data:[^,]*,/, ''), 'base64');
+    if (!buffer.length) throw new Error('Imagem vazia.');
+    if (buffer.length > 5 * 1024 * 1024) throw new Error('A imagem passa de 5 MB, o limite da Meta pro topo do template.');
+    image = { buffer, mimeType, fileName: (params.headerImage.fileName || `imagem.${mimeType.endsWith('png') ? 'png' : 'jpg'}`).slice(0, 120) };
+    const handle = await uploadTemplateSampleImage(config.accessToken, image.buffer, image.mimeType, image.fileName);
+    components.unshift({ type: 'HEADER', format: 'IMAGE', example: { header_handle: [handle] } });
+  }
+
+  const templateName = slugifyTemplateName(name);
   const r = await fetch(`https://graph.facebook.com/v20.0/${config.wabaId}/message_templates`, {
     method: 'POST',
     headers: { Authorization: `Bearer ${config.accessToken}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ name: slugifyTemplateName(name), category, language, components }),
+    body: JSON.stringify({ name: templateName, category, language, components }),
   });
   const j = await r.json() as any;
   if (!r.ok || j.error) {
@@ -236,7 +252,96 @@ export async function createMetaTemplate(accountId: string, params: {
     const msg = j.error?.error_user_msg || j.error?.message || 'Erro desconhecido';
     throw new Error(`${msg} (código: ${code})`);
   }
+  if (image) {
+    // A imagem fica no CRM: é ela que vai no envio (a da Meta é só o exemplo da aprovação).
+    const data = { mimeType: image.mimeType, fileName: image.fileName, data: image.buffer, mediaId: null, mediaPhoneNumberId: null, mediaIdAt: null };
+    await prisma.whatsAppTemplateImage.upsert({
+      where: { accountId_templateName: { accountId, templateName } },
+      create: { accountId, templateName, ...data },
+      update: data,
+    });
+  }
+  clearTemplateListCache(accountId);
   return j;
+}
+
+/** ID do app da Meta dono do token — a API de upload (exemplo da imagem do template) é por app. */
+async function metaAppId(accessToken: string): Promise<string> {
+  try {
+    const r = await fetch(`https://graph.facebook.com/v20.0/app?access_token=${encodeURIComponent(accessToken)}`);
+    const j = await r.json() as any;
+    if (j?.id) return String(j.id);
+  } catch { /* tenta o próximo */ }
+  try {
+    const t = encodeURIComponent(accessToken);
+    const r = await fetch(`https://graph.facebook.com/v20.0/debug_token?input_token=${t}&access_token=${t}`);
+    const j = await r.json() as any;
+    if (j?.data?.app_id) return String(j.data.app_id);
+  } catch { /* cai no env */ }
+  if (process.env.META_APP_ID) return process.env.META_APP_ID;
+  throw new Error('Não achei o app da Meta deste token pra subir a imagem (defina META_APP_ID no servidor).');
+}
+
+/** Sobe a imagem de exemplo pela "Resumable Upload API" da Meta e devolve o
+ *  handle que vai em example.header_handle do template. */
+async function uploadTemplateSampleImage(accessToken: string, buffer: Buffer, mimeType: string, fileName: string): Promise<string> {
+  const appId = await metaAppId(accessToken);
+  const qs = `file_name=${encodeURIComponent(fileName)}&file_length=${buffer.length}&file_type=${encodeURIComponent(mimeType)}`;
+  const r1 = await fetch(`https://graph.facebook.com/v20.0/${appId}/uploads?${qs}`, { method: 'POST', headers: { Authorization: `Bearer ${accessToken}` } });
+  const j1 = await r1.json() as any;
+  if (!r1.ok || !j1?.id) throw new Error(`A Meta não abriu o envio da imagem: ${j1?.error?.message || r1.status}`);
+  const r2 = await fetch(`https://graph.facebook.com/v20.0/${j1.id}`, {
+    method: 'POST',
+    headers: { Authorization: `OAuth ${accessToken}`, file_offset: '0', 'Content-Type': mimeType },
+    body: buffer as any,
+  });
+  const j2 = await r2.json() as any;
+  if (!r2.ok || !j2?.h) throw new Error(`A Meta não recebeu a imagem: ${j2?.error?.message || r2.status}`);
+  return String(j2.h);
+}
+
+/** Lista de templates guardada 30 min por conta — só pro envio saber se o template tem imagem no topo. */
+const templateListCache = new Map<string, { at: number; list: any[] }>();
+function clearTemplateListCache(accountId: string) {
+  for (const k of Array.from(templateListCache.keys())) if (k.startsWith(`${accountId}|`)) templateListCache.delete(k);
+}
+async function cachedTemplates(accountId: string, departmentId?: string | null): Promise<any[]> {
+  const key = `${accountId}|${departmentId || ''}`;
+  const hit = templateListCache.get(key);
+  if (hit && Date.now() - hit.at < 30 * 60 * 1000) return hit.list;
+  const list = await listMetaTemplates(accountId, departmentId);
+  templateListCache.set(key, { at: Date.now(), list });
+  return list;
+}
+
+/** Cabeçalho de imagem pro envio do template, ou null quando o template não tem imagem.
+ *  Imagem guardada no CRM → sobe em /media (id reaproveitado por 25 dias). Template
+ *  com imagem criado fora do CRM → usa o link do exemplo que a Meta guardou. */
+export async function templateHeaderImage(accountId: string, templateName: string, departmentId?: string | null): Promise<{ id: string } | { link: string } | null> {
+  const config = await getWhatsAppConfig(accountId, departmentId);
+  if (!config) return null;
+  const stored = await prisma.whatsAppTemplateImage.findUnique({ where: { accountId_templateName: { accountId, templateName } } });
+  if (stored) {
+    const fresh = stored.mediaId && stored.mediaPhoneNumberId === config.phoneNumberId && stored.mediaIdAt && Date.now() - stored.mediaIdAt.getTime() < 25 * 86_400_000;
+    if (fresh) return { id: stored.mediaId! };
+    const form = new FormData();
+    form.append('messaging_product', 'whatsapp');
+    form.append('file', new Blob([stored.data], { type: stored.mimeType }), stored.fileName);
+    const r = await fetchGraph(`https://graph.facebook.com/v19.0/${config.phoneNumberId}/media`, { method: 'POST', headers: { Authorization: `Bearer ${config.accessToken}` }, body: form as any });
+    const j = await r.json() as any;
+    if (!r.ok || !j?.id) throw new Error(`Não consegui subir a imagem do template: ${j?.error?.message || r.status}`);
+    await prisma.whatsAppTemplateImage.update({ where: { id: stored.id }, data: { mediaId: String(j.id), mediaPhoneNumberId: config.phoneNumberId, mediaIdAt: new Date() } });
+    return { id: String(j.id) };
+  }
+  try {
+    const tpl = (await cachedTemplates(accountId, departmentId)).find((t: any) => t.name === templateName);
+    const header = tpl?.components?.find((c: any) => c.type === 'HEADER');
+    if (header?.format !== 'IMAGE') return null;
+    const link = header.example?.header_handle?.[0];
+    return link ? { link: String(link) } : null;
+  } catch {
+    return null;
+  }
 }
 
 /** Exclui um template já criado (aprovado, rejeitado ou pendente) na Meta —
@@ -257,6 +362,8 @@ export async function deleteMetaTemplate(accountId: string, name: string, depart
     const msg = j.error?.error_user_msg || j.error?.message || 'Erro desconhecido';
     throw new Error(`${msg} (código: ${code})`);
   }
+  await prisma.whatsAppTemplateImage.deleteMany({ where: { accountId, templateName: name } }).catch(() => {});
+  clearTemplateListCache(accountId);
 }
 
 /** Garante DDI 55 e o 9º dígito do celular brasileiro (ex: 556184549012 → 5561984549012). */
@@ -685,7 +792,7 @@ export async function sendWhatsAppTemplateMessage(
   bodyParams: string[],
   accountId: string,
   departmentId?: string | null
-): Promise<{ success: boolean; externalId?: string; error?: string }> {
+): Promise<{ success: boolean; externalId?: string; error?: string; withImage?: boolean }> {
   const config = await getWhatsAppConfig(accountId, departmentId);
   if (!config) {
     return { success: false, error: 'WhatsApp não configurado. Acesse Configurações → API Oficial e salve suas credenciais.' };
@@ -696,9 +803,17 @@ export async function sendWhatsAppTemplateMessage(
 
   const phone = normalizeBrazilianWhatsAppPhone(to);
   const url = `https://graph.facebook.com/v19.0/${config.phoneNumberId}/messages`;
-  const components = bodyParams.length > 0
+  const components: Record<string, unknown>[] = bodyParams.length > 0
     ? [{ type: 'body', parameters: bodyParams.map((text) => ({ type: 'text', text })) }]
     : [];
+  // Template com imagem no topo (Fabio 17/12): a Meta exige a imagem em todo envio.
+  let image: { id: string } | { link: string } | null = null;
+  try {
+    image = await templateHeaderImage(accountId, templateName, departmentId);
+  } catch (err: any) {
+    return { success: false, error: err?.message || 'Falha ao preparar a imagem do template' };
+  }
+  if (image) components.unshift({ type: 'header', parameters: [{ type: 'image', image }] });
 
   try {
     const res = await fetchGraph(url, {
@@ -725,7 +840,7 @@ export async function sendWhatsAppTemplateMessage(
       return { success: false, error: parseGraphError(json, res, phone, accountId) };
     }
 
-    return { success: true, externalId: json.messages?.[0]?.id };
+    return { success: true, externalId: json.messages?.[0]?.id, withImage: !!image };
   } catch (err) {
     console.error('[WhatsApp] Template fetch error:', err);
     return { success: false, error: 'Falha na conexão com a API do WhatsApp' };

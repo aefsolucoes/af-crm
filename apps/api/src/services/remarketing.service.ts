@@ -25,6 +25,11 @@ import { logActivity } from './activity.service';
 
 
 export const REMARKETING_TEMPLATES = ['remarketing_credito_af_v2', 'remarketing_credito_condicoes', 'remarketing_credito_processo'];
+/** Sequência de templates do card — a escolhida ao iniciar (_rmkTemplates, Fabio 17/12: campanha com imagem) ou a padrão. */
+function seqOf(cf: Record<string, any>): string[] {
+  const list = Array.isArray(cf._rmkTemplates) ? (cf._rmkTemplates as unknown[]).filter((v): v is string => typeof v === 'string' && !!v) : [];
+  return list.length ? list : REMARKETING_TEMPLATES;
+}
 const INTERVAL_DAYS = 7;
 const DAILY_FIRST_SENDS = 100;
 const MAX_PER_TICK = 12;
@@ -95,9 +100,49 @@ export async function listRemarketingStages(accountId: string) {
   });
 }
 
+/** Templates que servem pro remarketing: aprovados, de Marketing/Utilidade, com no máximo a variável {{1}} (primeiro nome) no texto,
+ *  topo só de texto fixo ou imagem, e sem link com variável. Vai com a prévia (texto, botões, imagem) pra tela mostrar o que sai. */
+export async function remarketingTemplateOptions(accountId: string) {
+  const list = await templateBodies(accountId, true);
+  const stored = new Set((await prisma.whatsAppTemplateImage.findMany({ where: { accountId }, select: { templateName: true } })).map((t) => t.templateName));
+  const out: { name: string; category: string; body: string; footer: string | null; buttons: string[]; image: 'crm' | 'meta' | null; imageLink: string | null }[] = [];
+  for (const t of list) {
+    if (t.status !== 'APPROVED' || !['MARKETING', 'UTILITY'].includes(t.category)) continue;
+    const comps: any[] = t.components || [];
+    const body = String(comps.find((c) => c.type === 'BODY')?.text || '');
+    const vars = Array.from(new Set(Array.from(body.matchAll(/\{\{\s*(\d+)\s*\}\}/g), (m) => m[1])));
+    if (vars.some((v) => v !== '1')) continue;
+    const header = comps.find((c) => c.type === 'HEADER');
+    if (header && !(header.format === 'IMAGE' || ((header.format === 'TEXT' || !header.format) && !/\{\{/.test(header.text || '')))) continue;
+    const btns: any[] = comps.find((c) => c.type === 'BUTTONS')?.buttons || [];
+    if (btns.some((b) => b.type === 'URL' && /\{\{/.test(b.url || ''))) continue;
+    const isImage = header?.format === 'IMAGE';
+    // Imagem que só existe na Meta (template criado fora do CRM): o link do exemplo expira — no remarketing, só imagem guardada no CRM.
+    if (isImage && !stored.has(t.name)) continue;
+    out.push({
+      name: t.name, category: t.category,
+      body: (header && !isImage && header.text ? `*${header.text}*\n` : '') + body,
+      footer: comps.find((c) => c.type === 'FOOTER')?.text || null,
+      buttons: btns.map((b) => String(b.text || '')).filter(Boolean),
+      image: isImage ? (stored.has(t.name) ? 'crm' : 'meta') : null,
+      imageLink: isImage && !stored.has(t.name) ? (header.example?.header_handle?.[0] || null) : null,
+    });
+  }
+  return { templates: out, defaults: REMARKETING_TEMPLATES };
+}
+
 /** Coloca no rodízio os cards elegíveis dos estágios escolhidos. */
-export async function startRemarketing(params: { accountId: string; stageIds: string[]; userId: string; userName: string }) {
+export async function startRemarketing(params: { accountId: string; stageIds: string[]; userId: string; userName: string; templates?: string[] }) {
   const { accountId, userId, userName } = params;
+  // Sequência escolhida na tela (1 a 3 templates); sem escolha, a padrão.
+  let seq = REMARKETING_TEMPLATES;
+  if (params.templates?.length) {
+    const ok = new Set((await remarketingTemplateOptions(accountId)).templates.map((t) => t.name));
+    const pedidos = params.templates.slice(0, 3);
+    const fora = pedidos.filter((n) => !ok.has(n));
+    if (fora.length) throw new Error(`Template que não serve pro remarketing (não aprovado ou com variável além do nome): ${fora.join(', ')}`);
+    seq = pedidos;
+  }
   const allowed = await prisma.stage.findMany({ where: { id: { in: params.stageIds }, pipeline: { accountId, name: 'Vendas' } }, select: { id: true, name: true } });
   const stageIds = allowed.filter((s) => REMARKETING_STAGE_RE.test(norm(s.name))).map((s) => s.id);
   const leads = await prisma.lead.findMany({
@@ -115,8 +160,8 @@ export async function startRemarketing(params: { accountId: string; stageIds: st
         // IA ligada: quem responder escrevendo (não pelo botão) também é
         // atendido na hora (Fabio 08/10: "não deixa a IA desligada").
         aiAutoReplyActive: true,
-        customFields: { ...cf, _rmkStartedAt: now, _rmkStageId: l.stageId, _rmkActive: true, _rmkPaused: false, _rmkStep: 0, _rmkFails: 0 },
-        notes: { create: { type: 'COMMENT', userId, content: `📣 Entrou no remarketing por WhatsApp (3 mensagens, uma a cada ${INTERVAL_DAYS} dias; sem resposta depois da 3ª, vai pra Perdido) — por ${userName}` } },
+        customFields: { ...cf, _rmkStartedAt: now, _rmkStageId: l.stageId, _rmkActive: true, _rmkPaused: false, _rmkStep: 0, _rmkFails: 0, _rmkTemplates: seq },
+        notes: { create: { type: 'COMMENT', userId, content: `📣 Entrou no remarketing por WhatsApp (${seq.length === 1 ? '1 mensagem' : `${seq.length} mensagens, uma a cada ${INTERVAL_DAYS} dias`}: ${seq.join(' → ')}; sem resposta ${INTERVAL_DAYS} dias depois da última, vai pra Perdido) — por ${userName}` } },
       },
     });
   }
@@ -152,7 +197,7 @@ export async function remarketingStatus(accountId: string) {
     const nextAt = cf._rmkActive ? (step === 0 ? null : new Date((lastAt?.getTime() || Date.now()) + INTERVAL_DAYS * DAY_MS)) : null;
     return {
       id: l.id, name: l.name, department: l.pipeline?.department?.name || '', stage: l.stage?.name || '',
-      step, active: !!cf._rmkActive, paused: !!cf._rmkPaused, end: (cf._rmkEnd as string) || null,
+      step, total: seqOf(cf).length, templates: seqOf(cf), active: !!cf._rmkActive, paused: !!cf._rmkPaused, end: (cf._rmkEnd as string) || null,
       startedAt: cf._rmkStartedAt, lastAt: lastAt?.toISOString() || null, nextAt: nextAt?.toISOString() || null,
     };
   });
@@ -186,6 +231,8 @@ export async function remarketingStatus(accountId: string) {
       paused: rows.some((r) => r.active && r.paused),
       waitingFirst: rows.filter((r) => r.active && r.step === 0).length,
       byStep: [1, 2, 3].map((n) => rows.filter((r) => r.active && r.step === n).length),
+      // Sequências em uso agora (a tela mostra a prévia de cada mensagem).
+      sequences: Array.from(new Map(rows.filter((r) => r.active).map((r) => [r.templates.join('|'), r.templates])).values()),
       replied: rows.filter((r) => r.end === 'respondeu').length,
       lost: rows.filter((r) => r.end === 'perdido').length,
       other: rows.filter((r) => !r.active && r.end && !['respondeu', 'perdido'].includes(r.end)).length,
@@ -237,8 +284,8 @@ async function endRemarketing(leadId: string, cf: Cf, end: string) {
 let running = false;
 let tplCache: { at: number; list: any[] } | null = null;
 
-async function templateBodies(accountId: string): Promise<any[]> {
-  if (tplCache && Date.now() - tplCache.at < 30 * 60 * 1000) return tplCache.list;
+async function templateBodies(accountId: string, fresh = false): Promise<any[]> {
+  if (!fresh && tplCache && Date.now() - tplCache.at < 30 * 60 * 1000) return tplCache.list;
   const { listMetaTemplates } = require('./whatsapp.service') as typeof import('./whatsapp.service');
   const list = await listMetaTemplates(accountId);
   tplCache = { at: Date.now(), list };
@@ -280,7 +327,7 @@ export async function processRemarketing(io: any): Promise<void> {
       // Meta) seguem: a próxima pode passar.
       if (Number(cf._rmkStep || 0) > 0) {
         const lastTpl = await prisma.message.findFirst({
-          where: { leadId: l.id, templateName: { in: REMARKETING_TEMPLATES } },
+          where: { leadId: l.id, templateName: { in: seqOf(cf) }, createdAt: { gte: new Date(cf._rmkStartedAt) } },
           orderBy: { createdAt: 'desc' },
           select: { status: true, statusError: true },
         });
@@ -308,17 +355,18 @@ export async function processRemarketing(io: any): Promise<void> {
       if (sent >= MAX_PER_TICK) break;
       const cf = (l.customFields || {}) as Cf;
       const step = Number(cf._rmkStep || 0);
+      const seq = seqOf(cf);
 
-      if (step >= REMARKETING_TEMPLATES.length) {
-        // 7 dias depois da 3ª sem resposta → Perdido.
-        const lostReason = 'Sem retorno no remarketing (3 mensagens)';
+      if (step >= seq.length) {
+        // 7 dias depois da última sem resposta → Perdido.
+        const lostReason = `Sem retorno no remarketing (${seq.length} ${seq.length === 1 ? 'mensagem' : 'mensagens'})`;
         const full = await prisma.lead.findUnique({ where: { id: l.id }, select: { pipeline: { select: { departmentId: true } } } });
         const { updateLead } = require('./lead.service') as typeof import('./lead.service');
         const { moveLeadToPerdidos } = require('./named-pipeline.service') as typeof import('./named-pipeline.service');
         await endRemarketing(l.id, cf, 'perdido');
         await updateLead(l.id, l.accountId, { status: 'LOST', lostReason }, io);
         await moveLeadToPerdidos({ accountId: l.accountId, leadId: l.id, departmentId: full?.pipeline?.departmentId, byName: 'Remarketing', userId: null, motivo: lostReason, io });
-        logActivity({ accountId: l.accountId, userId: null, userName: 'Remarketing', action: 'lead_status_changed', leadId: l.id, leadName: l.name, summary: 'marcou como Perdido: sem retorno depois das 3 mensagens de remarketing' });
+        logActivity({ accountId: l.accountId, userId: null, userName: 'Remarketing', action: 'lead_status_changed', leadId: l.id, leadName: l.name, summary: `marcou como Perdido: sem retorno depois das ${seq.length} mensagens de remarketing` });
         continue;
       }
       if (step === 0) {
@@ -328,11 +376,14 @@ export async function processRemarketing(io: any): Promise<void> {
 
       const nome = remarketingFirstName(l);
       if (!nome) { await endRemarketing(l.id, cf, 'sem nome'); continue; }
-      const templateName = REMARKETING_TEMPLATES[step];
+      const templateName = seq[step];
       let previewText = `Template "${templateName}" enviado`;
+      // Template sem {{1}} não leva parâmetro (a Meta recusa parâmetro a mais).
+      let bodyParams = [nome];
       try {
         const tpl = (await templateBodies(l.accountId)).find((t: any) => t.name === templateName);
         const body = tpl?.components?.find((c: any) => c.type === 'BODY')?.text;
+        if (body && !/\{\{\s*1\s*\}\}/.test(String(body))) bodyParams = [];
         if (body) {
           previewText = String(body).replace(/\{\{1\}\}/g, nome);
           const buttons = (tpl.components.find((c: any) => c.type === 'BUTTONS')?.buttons || []).map((b: any) => b.text).filter(Boolean);
@@ -341,7 +392,7 @@ export async function processRemarketing(io: any): Promise<void> {
       } catch { /* fica com o rótulo genérico */ }
 
       const { sendOutboundWhatsAppTemplate } = require('./message.service') as typeof import('./message.service');
-      const result = await sendOutboundWhatsAppTemplate({ accountId: l.accountId, leadId: l.id, templateName, language: 'pt_BR', bodyParams: [nome], previewText, io });
+      const result = await sendOutboundWhatsAppTemplate({ accountId: l.accountId, leadId: l.id, templateName, language: 'pt_BR', bodyParams, previewText, io });
       sent++;
       const nowIso = new Date().toISOString();
       if (result.success) {

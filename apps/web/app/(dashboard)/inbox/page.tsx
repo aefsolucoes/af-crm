@@ -160,10 +160,13 @@ function InboxPageInner() {
           ...conv,
           messages: [{ ...msg, content: String(msg.content || '').slice(0, 160) }],
           _count: { messages: conv._count.messages + (countsAsUnread ? 1 : 0) },
+          // Cliente respondeu: sai da aba Remarketing na hora.
+          remarketing: msg.direction === 'INBOUND' ? false : conv.remarketing,
         };
         return [updated, ...old.slice(0, idx), ...old.slice(idx + 1)];
       });
-      if (!found) refresh();
+      // Template enviado (pode ser do remarketing): relê pra saber em que aba a conversa fica.
+      if (!found || (msg.direction === 'OUTBOUND' && (msg as { templateName?: string | null }).templateName)) refresh();
     };
     // Dois cards viraram um (unificação): o que fica ganhou as mensagens e notas do outro — relê; se a conversa aberta era a do card que sumiu, abre a que ficou.
     const onMerged = ({ keepId, sourceId }: { keepId: string; sourceId: string }) => {
@@ -258,11 +261,18 @@ function InboxPageInner() {
 
   const selectedConv = conversations?.find((c) => c.id === selectedId);
   // Só as conversas do funil escolhido no menu lateral (setor do card).
-  const sectorConversations = useMemo(() => {
+  // Aba "Remarketing" (Fabio 17/12): quem recebeu o disparo e ainda não respondeu fica só nela — não empurra pra baixo os clientes em
+  // atendimento. Respondeu → volta pra lista normal. A busca continua achando todo mundo do funil (searchPool).
+  const sectorAll = useMemo(() => {
     const all = conversations || [];
-    if (sector === 'all') return all;
+    if (sector === 'all' || sector === 'remarketing') return all;
     return all.filter((c) => (c.pipeline?.departmentId ?? null) === (sector === 'none' ? null : sector));
   }, [conversations, sector]);
+  const sectorConversations = useMemo(
+    // A conversa aberta (?leadId=) fica na lista mesmo sendo do remarketing — senão o painel abre sem item marcado.
+    () => sectorAll.filter((c) => c.id === selectedId || (sector === 'remarketing' ? !!c.remarketing : !c.remarketing)),
+    [sectorAll, sector, selectedId]
+  );
   const cf = ((lead as any)?.customFields || {}) as Record<string, string>;
   const displayName = cf.participante_1 || lead?.contact?.name || lead?.name || '';
   // Quem está falando no WhatsApp pode não ser o titular (ex.: a esposa que preencheu a proposta — Fabio 22/10): o cumprimento e os templates usam o nome dela.
@@ -279,11 +289,12 @@ function InboxPageInner() {
 
   return (
     <div className="flex flex-col h-full">
-      <Topbar title={sectorLabel ? `Inbox · ${sectorLabel}` : 'Inbox'} subtitle={sectorLabel ? `Só os clientes do funil ${sectorLabel}` : 'Mensagens unificadas'} />
+      <Topbar title={sectorLabel ? `Inbox · ${sectorLabel}` : 'Inbox'} subtitle={sector === 'remarketing' ? 'Quem recebeu o remarketing e ainda não respondeu (respondeu → volta pra lista normal)' : sectorLabel ? `Só os clientes do funil ${sectorLabel}` : 'Mensagens unificadas'} />
       <div className="flex flex-1 overflow-hidden relative">
         {showList && (
           <ConversationList
             conversations={sectorConversations}
+            searchPool={sectorAll}
             selectedId={selectedId || undefined}
             onSelect={(id) => { setSelectedId(id); setShowMobileInfo(false); }}
             loading={loadingConvs}

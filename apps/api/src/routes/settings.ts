@@ -315,6 +315,8 @@ const templateSchema = z.object({
     url: z.object({ text: z.string().min(1).max(25), url: z.string().min(1).max(2000) }).nullable().optional(),
     phone: z.object({ text: z.string().min(1).max(25), phoneNumber: z.string().min(1).max(20) }).nullable().optional(),
   }).optional(),
+  // Imagem no topo (Fabio 17/12) — base64 do JPG/PNG, até 5 MB (validado no createMetaTemplate).
+  headerImage: z.object({ base64: z.string().min(1).max(8_000_000), mimeType: z.string().min(1).max(40), fileName: z.string().max(200).optional() }).nullable().optional(),
 });
 
 // GET /api/settings/whatsapp/templates — lista os templates da conta (com status de aprovação)
@@ -334,6 +336,15 @@ router.post('/whatsapp/templates', validate(templateSchema), async (req: AuthReq
   } catch (err: any) {
     res.status(400).json({ error: err?.message || 'Erro ao enviar template para aprovação' });
   }
+});
+
+// GET /api/settings/whatsapp/templates/:name/image — a imagem do topo guardada no CRM (prévia na tela Templates/Remarketing).
+router.get('/whatsapp/templates/:name/image', async (req: AuthRequest, res: Response) => {
+  const img = await prisma.whatsAppTemplateImage.findUnique({ where: { accountId_templateName: { accountId: req.user!.accountId, templateName: req.params.name } }, select: { data: true, mimeType: true } });
+  if (!img) return res.status(404).json({ error: 'Template sem imagem guardada no CRM' });
+  res.setHeader('Content-Type', img.mimeType);
+  res.setHeader('Cache-Control', 'private, max-age=300');
+  res.send(Buffer.from(img.data));
 });
 
 // GET /api/settings/whatsapp/call-permission-template — se já existe um

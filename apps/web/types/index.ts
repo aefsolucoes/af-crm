@@ -304,6 +304,8 @@ export interface Conversation {
   usedNumberIds?: string[];
   /** Setor do card (null = Caixa de Entrada) — abas por funil da Inbox. */
   pipeline?: { departmentId: string | null } | null;
+  /** Recebeu o remarketing e ainda não respondeu — fica só na aba Remarketing da Inbox. */
+  remarketing?: boolean;
 }
 
 export interface ReportSummary {

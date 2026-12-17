@@ -702,6 +702,24 @@ model WhatsAppConfig {
   @@unique([accountId, departmentId])
 }
 
+/// Imagem do cabeçalho de um template da Meta (Fabio 17/12: "template com imagem"). A Meta guarda só um exemplo pra aprovação; no envio o CRM
+/// sobe esta imagem em /media (o id vale ~30 dias, renovado com 25) e manda o id no cabeçalho do template. Sem relação com Account de propósito.
+model WhatsAppTemplateImage {
+  id                 String    @id @default(cuid())
+  accountId          String
+  templateName       String // nome técnico na Meta (slug)
+  mimeType           String
+  fileName           String
+  data               Bytes
+  mediaId            String?
+  mediaPhoneNumberId String? // o id de mídia é do número que subiu
+  mediaIdAt          DateTime?
+  createdAt          DateTime  @default(now())
+  updatedAt          DateTime  @updatedAt
+
+  @@unique([accountId, templateName])
+}
+
 // Chamada de voz via WhatsApp Calling API (WebRTC, Meta é o SFU/TURN — só
 // sinalização passa por aqui). waCallId é o call_id que a Meta devolve;
 // único pra dedupe de webhook repetido (Meta reenvia em retry).

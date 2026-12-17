@@ -1,11 +1,12 @@
 'use client';
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Topbar } from '@/components/ui/topbar';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Modal } from '@/components/ui/modal';
 import { toast } from '@/components/ui/toast';
 import api from '@/lib/api';
+import { TemplateImage, fileToBase64 } from '@/components/settings/template-image';
 import { useAuthStore } from '@/store/auth.store';
 import { Plus, Trash2, Edit2, Copy, Search, MessageSquare, Tag, Send, BadgeCheck, Clock, XCircle, ShieldCheck, Zap, Building2, MousePointerClick, Eye } from 'lucide-react';
 import {
@@ -44,7 +45,7 @@ interface MetaTemplate {
     text?: string;
     format?: string;
     buttons?: { type: string; text: string; url?: string; phone_number?: string }[];
-    example?: { body_text?: string[][]; header_text?: string[] };
+    example?: { body_text?: string[][]; header_text?: string[]; header_handle?: string[] };
   }[];
 }
 
@@ -73,8 +74,9 @@ function MetaTemplatePreview({ t }: { t: MetaTemplate }) {
           {header && (header.format === 'TEXT' || !header.format) && header.text && (
             <p className="font-semibold mb-1">{renderWithExamples(header.text, header.example?.header_text)}</p>
           )}
-          {header && header.format && header.format !== 'TEXT' && (
-            <p className="text-xs text-slate-400 mb-1">[{header.format === 'IMAGE' ? 'imagem' : header.format === 'VIDEO' ? 'vídeo' : 'documento'} no topo]</p>
+          {header?.format === 'IMAGE' && <TemplateImage name={t.name} link={header.example?.header_handle?.[0]} className="mb-2" />}
+          {header && header.format && header.format !== 'TEXT' && header.format !== 'IMAGE' && (
+            <p className="text-xs text-slate-400 mb-1">[{header.format === 'VIDEO' ? 'vídeo' : 'documento'} no topo]</p>
           )}
           <p className="whitespace-pre-wrap leading-relaxed">{renderWithExamples(body?.text || '', body?.example?.body_text?.[0])}</p>
           {footer?.text && <p className="mt-1 text-xs text-slate-400">{footer.text}</p>}
@@ -100,6 +102,8 @@ const META_EMPTY_FORM = {
   quickReply1: '', quickReply2: '', quickReply3: '',
   ctaUrlText: '', ctaUrl: '',
   ctaPhoneText: '', ctaPhoneNumber: '',
+  // Imagem no topo (Fabio 17/12) — JPG/PNG até 5 MB.
+  headerImage: null as File | null,
 };
 
 /** Números das variáveis {{1}}, {{2}}… que aparecem no texto, em ordem crescente e sem repetir. */
@@ -122,6 +126,8 @@ function WhatsAppTemplatesTab() {
   const [errorMsg, setErrorMsg] = useState('');
   const [showModal, setShowModal] = useState(false);
   const [form, setForm] = useState(META_EMPTY_FORM);
+  const headerPreview = useMemo(() => (form.headerImage ? URL.createObjectURL(form.headerImage) : null), [form.headerImage]);
+  useEffect(() => () => { if (headerPreview) URL.revokeObjectURL(headerPreview); }, [headerPreview]);
   const [saving, setSaving] = useState(false);
   const [deletingName, setDeletingName] = useState<string | null>(null);
   const [viewing, setViewing] = useState<MetaTemplate | null>(null);
@@ -193,7 +199,11 @@ function WhatsAppTemplatesTab() {
       const hasUrl = form.ctaUrlText.trim() && form.ctaUrl.trim();
       const hasPhone = form.ctaPhoneText.trim() && form.ctaPhoneNumber.trim();
       const hasButtons = !isAuth && (quickReplies.length > 0 || hasUrl || hasPhone);
+      const headerImage = !isAuth && form.headerImage
+        ? { base64: await fileToBase64(form.headerImage), mimeType: form.headerImage.type, fileName: form.headerImage.name }
+        : undefined;
       await api.post('/api/settings/whatsapp/templates', {
+        headerImage,
         name: form.name,
         category: form.category,
         language: form.language,
@@ -369,6 +379,30 @@ function WhatsAppTemplatesTab() {
               </div>
             ) : (
               <>
+                <div className="flex flex-col gap-1">
+                  <label className="text-sm font-medium text-slate-700">Imagem no topo (opcional)</label>
+                  <p className="text-xs text-slate-400 -mt-0.5">JPG ou PNG, até 5 MB. Sai em cima do texto, em todo envio deste template.</p>
+                  {form.headerImage ? (
+                    <div className="flex items-start gap-3">
+                      {/* eslint-disable-next-line @next/next/no-img-element */}
+                      <img src={headerPreview || ''} alt="" className="h-24 w-auto rounded-md border border-af-border object-cover" />
+                      <button type="button" onClick={() => setForm({ ...form, headerImage: null })} className="text-xs text-red-500 hover:underline">Tirar imagem</button>
+                    </div>
+                  ) : (
+                    <input
+                      type="file"
+                      accept="image/jpeg,image/png"
+                      onChange={(e) => {
+                        const f = e.target.files?.[0] || null;
+                        if (f && !/^image\/(jpeg|png)$/.test(f.type)) { toast('Use JPG ou PNG.', 'warning'); return; }
+                        if (f && f.size > 5 * 1024 * 1024) { toast('A imagem passa de 5 MB.', 'warning'); return; }
+                        setForm({ ...form, headerImage: f });
+                      }}
+                      className="text-xs text-slate-600 file:mr-3 file:px-3 file:py-1.5 file:rounded-lg file:border file:border-af-border file:bg-white file:text-slate-600 hover:file:bg-slate-50"
+                    />
+                  )}
+                </div>
+
                 <div className="flex flex-col gap-1">
                   <div className="flex items-center justify-between">
                     <label className="text-sm font-medium text-slate-700">Corpo da mensagem</label>
