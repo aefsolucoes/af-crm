@@ -117,12 +117,12 @@ export function semCobrancaRude(reply: string): string {
 export function isolarProvaSocial(reply: string): string {
   if (!/\d{2}\.\d{3}\.\d{3}\/\d{4}-\d{2}/.test(reply) || !/endere[çc]o/i.test(reply)) return reply;
   const linhas = reply.split('\n');
-  const marca = linhas.findIndex((l) => /🔐|confirmar nossa identidade|para sua seguran[çc]a/i.test(l));
+  const marca = linhas.findIndex((l) => /🔐|confirmar nossa identidade|para sua seguran[çc]a|correspondente banc[aá]rio|\b(somos|a gente [ée]) a /i.test(l)); // texto novo da Prova Social (Fabio 17/12) abre com "A gente é a …, correspondente bancário".
   const ini = marca >= 0 ? marca : linhas.findIndex((l) => /google|site|cnpj/i.test(l));
   const fim = linhas.findIndex((l, i) => i >= Math.max(ini, 0) && /endere[çc]o/i.test(l));
   if (ini < 0 || fim < 0) return reply;
   const antes = linhas.slice(0, ini).join('\n').trim();
-  const bloco = linhas.slice(ini, fim + 1).join('\n').trim();
+  const bloco = linhas.slice(ini, fim + 1).join('\n').trim().replace(/\n{2,}/g, '\n'); // sem linha em branco dentro: o splitAiReply não parte a Prova Social
   const depois = linhas.slice(fim + 1).join('\n').trim();
   // Frase curta antes do bloco ("Somos a …") vai junto dele: são 2 mensagens (Prova Social | resto), não 3.
   const primeira = antes && antes.length <= 160 && !antes.includes('\n') ? `${antes}\n${bloco}` : [antes, bloco].filter(Boolean).join('\n\n');
