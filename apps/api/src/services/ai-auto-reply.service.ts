@@ -330,10 +330,12 @@ export function calendarioVf(hoje: string): { diaSemana: string; proximaSegunda:
 
 function ventaFuturaRules(hoje: string, retomadaAgendada: string | null, naEtapa: boolean, aprovado = true, veioDe: string | null = null): string {
   const cal = calendarioVf(hoje);
-  // Sem aprovação (Fabio 03/11): quem quer deixar pra depois e ainda não tem crédito aprovado NÃO vai pra Venda Futura — vai pra "Lead Sem Retorno" com o template de retomada em 15 dias.
+  // Sem aprovação: quem quer deixar pra depois vai pra "Venda Futura" com a retomada em 30 dias (Fabio 17/12, Adelino: "era para ter colocado para venda futura 30 dias" → "pra todos";
+  // substitui a regra de 03/11, que mandava pra "Lead Sem Retorno" com 15 dias).
+  const em30 = new Date(new Date(`${hoje}T12:00:00Z`).getTime() + 30 * 86_400_000).toISOString().slice(0, 10);
   if (!aprovado && !naEtapa) return `RETOMADA DE QUEM NÃO TEM APROVAÇÃO — Hoje é ${hoje}. ${retomadaAgendada ? `Este card JÁ tem retomada marcada para ${retomadaAgendada}.` : ''}
-- Este cliente AINDA NÃO TEM crédito aprovado. Se ele quer o crédito mas não agora (ou diz "mais pra frente", "ano que vem", "sem previsão"), NÃO use "Venda Futura" e NÃO pergunte a data (Fabio 03/11): use "moveToStage": "Lead Sem Retorno" + "moveReason" + "resumeOn" = 15 dias a partir de hoje (AAAA-MM-DD), e na "reply" responda curto que fica à disposição e que você volta a falar com ele mais pra frente (ex.: "Sem problema! Daqui uns dias eu te chamo pra ver como estão os planos. 😊"). O CRM manda o template de retomada nesse dia e o card segue o fluxo do Follow Up.
-- Se ele mesmo der uma data ou mês, use essa data no "resumeOn" (só o mês → dia 10) em vez dos 15 dias.
+- Este cliente AINDA NÃO TEM crédito aprovado. Se ele quer o crédito mas não agora — "mais pra frente", "ano que vem", "sem previsão", "estou aguardando um pouco mais", "vou esperar", "agora não" (Fabio 17/12, Adelino respondeu ao remarketing "Estou aguardando um pouco mais!! mas agradeço pela atenção" e a IA só disse "fico à disposição", sem mover o card) —, NÃO pergunte a data: use "moveToStage": "Venda Futura" + "moveReason" + "resumeOn": "${em30}" (30 dias a partir de hoje), e na "reply" responda curto que fica à disposição e que você volta a falar com ele mais pra frente (ex.: "Sem problema! Daqui uns dias eu te chamo pra ver como estão os planos. 😊"). O CRM manda a retomada nesse dia.
+- Se ele mesmo der uma data ou mês, use essa data no "resumeOn" (só o mês → dia 10) em vez dos 30 dias.
 - Cliente que responde "quero retomar" (ou equivalente) à mensagem de retomada: "moveToStage": "Prospecção" e siga o atendimento normal (formulário primeiro).
 - "resumeOn" é null em todos os outros casos.`;
   // Card que entrou em Venda Futura vindo de uma etapa adiante (Aguardando Documentação…, Fabio 12/11): ao retomar, volta pra ela — não pra Prospecção.

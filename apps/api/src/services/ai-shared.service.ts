@@ -849,14 +849,10 @@ export async function applyAiExtractedActions(
       && await (require('./prosseguir.service') as typeof import('./prosseguir.service')).reopenSeguirAprovado(accountId, lead.id, action.moveReason || null, io).catch(() => false);
     if (action.moveToStage && !reabriuSeguir && !(action.markLost && action.markLost.trim())) {
       const ALLOWED = ['prospeccao', 'follow up', 'lead sem retorno', 'pre-analise', 'pre analise', 'venda futura', 'aguardando doc'];
-      // "Venda Futura" é só pra quem já tem aprovação (Fabio 03/11): sem aprovação vira "Lead Sem Retorno" com o template de retomada em 15 dias (se a IA não deu data).
-      if (/venda futura/.test(normalize(action.moveToStage))) {
-        const { temAprovacao } = require('./caixa-screening.service') as typeof import('./caixa-screening.service');
+      // "Venda Futura" vale pra todos (Fabio 17/12, "pra todos"; de 03/11 a 17/12 quem não tinha aprovação ia pra "Lead Sem Retorno" com 15 dias): sem data da IA, a retomada fica em 30 dias.
+      if (/venda futura/.test(normalize(action.moveToStage)) && !action.resumeOn) {
         const cfAtual = ((await prisma.lead.findUnique({ where: { id: lead.id }, select: { customFields: true } }))?.customFields || {}) as Record<string, any>;
-        if (!(await temAprovacao(lead.id, cfAtual).catch(() => true))) {
-          action.moveToStage = 'Lead Sem Retorno';
-          if (!action.resumeOn) action.resumeOn = new Date(Date.now() - 3 * 3_600_000 + 15 * 86_400_000).toISOString().slice(0, 10);
-        }
+        if (!cfAtual._vendaFuturaAt) action.resumeOn = new Date(Date.now() - 3 * 3_600_000 + 30 * 86_400_000).toISOString().slice(0, 10);
       }
       const target = normalize(action.moveToStage);
       const isAllowed = ALLOWED.some((a) => target.includes(a) || a.includes(target));
@@ -913,19 +909,8 @@ export async function applyAiExtractedActions(
         const pp = cfv._caixaResultado?.projetoPrefeitura;
         if ((pp?.perguntadoAt && !pp?.aprovadoAt) || cfv._vendaFuturaMotivo) cfv._vendaFuturaMotivo = (require('./caixa-resultado.service') as typeof import('./caixa-resultado.service')).MOTIVO_PROJETO_PREFEITURA;
         await prisma.lead.update({ where: { id: lead.id }, data: { customFields: cfv as any } });
-        // Sem aprovação (Fabio 03/11): a retomada fica em "Lead Sem Retorno" (o template sai no dia marcado) — não vai pra Venda Futura.
-        const { temAprovacao } = require('./caixa-screening.service') as typeof import('./caixa-screening.service');
-        const semAprovacao = !/venda futura/i.test(atual?.stage?.name || '') && !(await temAprovacao(lead.id, cfv).catch(() => true));
-        if (semAprovacao && atual?.pipelineId && !/sem retorno/i.test(atual?.stage?.name || '')) {
-          const sr = await prisma.stage.findFirst({ where: { pipelineId: atual.pipelineId, name: { contains: 'Sem Retorno', mode: 'insensitive' } }, select: { id: true, name: true } });
-          if (sr) {
-            const { updateLeadStage } = require('./lead.service') as typeof import('./lead.service');
-            await updateLeadStage(lead.id, accountId, sr.id);
-            await prisma.lead.update({ where: { id: lead.id }, data: { stageEnteredAt: new Date() } }).catch(() => {});
-            await prisma.note.create({ data: { leadId: lead.id, type: 'STAGE_CHANGE', content: `🤖 IA moveu o card pra "${sr.name}" — quer o crédito mais pra frente e ainda não tem aprovação` } }).catch(() => {});
-          }
-        }
-        if (!semAprovacao && !/venda futura/i.test(atual?.stage?.name || '') && atual?.pipelineId) {
+        // Com ou sem aprovação, a retomada combinada leva o card pra "Venda Futura" (Fabio 17/12, "pra todos" — de 03/11 a 17/12 quem não tinha aprovação ia pra "Lead Sem Retorno").
+        if (!/venda futura/i.test(atual?.stage?.name || '') && atual?.pipelineId) {
           let vf = await prisma.stage.findFirst({ where: { pipelineId: atual.pipelineId, name: { contains: 'Venda Futura', mode: 'insensitive' } }, select: { id: true } });
           // Card em "Perdidos" (ou em funil sem a etapa): a retomada combinada leva pro funil de VENDAS do setor e REABRE o card — senão o disparo nunca sai, porque o poller só olha cards abertos em
           // "Venda Futura" (Fábio Roberto 21/10: disse "no início do ano eu vejo", a IA combinou 10/01/2027 e o card ficou Perdido).

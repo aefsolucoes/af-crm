@@ -167,11 +167,13 @@ export function diasDepois(n: number, from = Date.now()): string {
   return new Date(from - BRT_MS + n * 86_400_000).toISOString().slice(0, 10);
 }
 
-/** Etapa da retomada (Fabio 03/11): cliente COM aprovação → "Venda Futura"; SEM aprovação → "Lead Sem Retorno", com o template de retomada no dia marcado (sem o ciclo de 30 dias). */
+/** Etapa da retomada: "Venda Futura" pra todos (Fabio 17/12; de 03/11 a 17/12 quem não tinha aprovação ia pra "Lead Sem Retorno", sem o ciclo de 30 dias). */
 export async function etapaDaRetomada(lead: { id: string; pipelineId: string; customFields: unknown }): Promise<{ stage: { id: string; name: string } | null; aprovado: boolean }> {
   const { temAprovacao } = require('./caixa-screening.service') as typeof import('./caixa-screening.service');
   const aprovado = await temAprovacao(lead.id, (lead.customFields || {}) as Cf).catch(() => true);
-  const stage = await prisma.stage.findFirst({ where: { pipelineId: lead.pipelineId, name: { contains: aprovado ? 'Venda Futura' : 'Sem Retorno', mode: 'insensitive' } }, select: { id: true, name: true } });
+  // Fabio 17/12 ("pra todos"): com ou sem aprovação, a retomada vai pra "Venda Futura"; "Lead Sem Retorno" só se o funil não tiver a etapa.
+  const stage = (await prisma.stage.findFirst({ where: { pipelineId: lead.pipelineId, name: { contains: 'Venda Futura', mode: 'insensitive' } }, select: { id: true, name: true } }))
+    || (aprovado ? null : await prisma.stage.findFirst({ where: { pipelineId: lead.pipelineId, name: { contains: 'Sem Retorno', mode: 'insensitive' } }, select: { id: true, name: true } }));
   return { stage, aprovado };
 }
 
