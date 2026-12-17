@@ -46,6 +46,16 @@ export async function proposalFinancing(leadId: string): Promise<{ quitado: bool
   return { quitado: /^n[ãa]o/.test(q) ? false : /^sim/.test(q) ? true : null, falta };
 }
 
+/** Saldo devedor do imóvel: o do card ("Saldo devedor") ou, sem ele, o que a proposta informou. Imóvel "não quitado" sem valor conta como 1 (financiado, valor desconhecido). 0 = quitado ou sem informação.
+ *  Usado pra tirar o Santander de quem tem saldo devedor (Fabio 17/12, Adiene: "Santander não faz imóvel com saldo devedor, o certo seria Creditas"). */
+export async function saldoDevedorDoImovel(leadId: string, cf: Record<string, any>): Promise<number> {
+  const doCard = parseBrl(cf?.saldo_devedor);
+  if (doCard > 0) return doCard;
+  const p = await proposalFinancing(leadId).catch(() => null);
+  if (p && p.quitado === false) return p.falta > 0 ? p.falta : 1;
+  return 0;
+}
+
 /** SALDO REAL ACIMA DO LIMITE (Fabio 05/11, Fernanda Karita: declarou R$ 100 mil de saldo, o print mostrou R$ 139,4 mil num imóvel de R$ 200 mil — passa dos 60% — e o Inter
  *  aprovou a menor R$ 110 mil, que nem quitava; a IA estava desligada e ninguém avisou a cliente). O crédito primeiro QUITA o financiamento e o banco libera no máximo 60% do
  *  valor do imóvel: saldo acima disso, ou acima do valor APROVADO (Fabio 13/11: vale pra qualquer aprovação, não só a menor — o troco é aprovado − saldo e não se refaz a análise), não

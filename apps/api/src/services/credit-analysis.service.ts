@@ -566,6 +566,22 @@ export async function createRequests(db: Db, p: { accountId: string; userId?: st
           continue;
         }
       }
+      // Santander só faz Home Equity com imóvel QUITADO (Fabio 17/12, Adiene: R$ 63 mil de saldo devedor — a rodada automática abriu, o Santander aprovou e o aviso mandou a simulação
+      // dele; "Santander não faz imóvel com saldo devedor, o certo seria Creditas"). Rodada AUTOMÁTICA nem abre; clique de uma pessoa roda (ela decide).
+      if (bank === 'CREDIMORAR' && kind === 'RUN' && !p.dryRun && !p.userId) {
+        const sd = require('./saldo-devedor.service') as typeof import('./saldo-devedor.service');
+        const saldo = await sd.saldoDevedorDoImovel(l.id, cfPedido).catch(() => 0);
+        if (saldo > 0) {
+          const valorSd = saldo > 1 ? ` (R$ ${saldo.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })})` : '';
+          const detail = `NÃO RODEI: o Santander só faz Home Equity com imóvel quitado, e este imóvel tem saldo devedor${valorSd}.`;
+          await db.creditAnalysis.create({ data: { accountId: p.accountId, leadId: l.id, bank, status: 'FAILED', kind, requestedValue: pedidoNaRodada, detail, dryRun: false, source: p.source || 'EXTENSION', requestedById: null, finishedAt: new Date() } });
+          const conteudo = `🚫 Santander NÃO analisa este cliente: ${detail.replace(/^NÃO RODEI:\s*/, '')}`;
+          const ja = await db.note.findFirst({ where: { leadId: l.id, content: conteudo, createdAt: { gt: new Date(Date.now() - 12 * 3_600_000) } }, select: { id: true } });
+          if (!ja) await db.note.create({ data: { leadId: l.id, type: 'COMMENT', content: conteudo } }).catch(() => {});
+          created++;
+          continue;
+        }
+      }
       const prev0 = kind === 'CHECK' ? await db.creditAnalysis.findFirst({ where: { leadId: l.id, bank, proposalNumber: { not: null } }, orderBy: { createdAt: 'desc' }, select: { proposalNumber: true, holderCpf: true, holderName: true, requestedValue: true, createdAt: true } }) : null;
       // Rodada NOVA, sem número, DEPOIS da proposta numerada (Fabio 18/11, Nadja/João): a proposta nova do João (R$ 100 mil, imóvel de R$ 800 mil) caiu depois do "Simular" e a
       // retomada das 7h pediu conferência — que herdou o nº 56487477, de OUTUBRO (Nadja sozinha, R$ 50 mil, outro imóvel). A extensão leu essa proposta antiga e o cliente recebeu

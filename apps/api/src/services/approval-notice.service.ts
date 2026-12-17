@@ -492,7 +492,13 @@ async function withPayoff(leadId: string, options: ApprovalOption[]): Promise<Ap
   try {
     const l = await prisma.lead.findUnique({ where: { id: leadId }, select: { customFields: true } });
     const cf = (l?.customFields || {}) as Record<string, any>;
-    const { parseBrl, proposalFinancing } = require('./saldo-devedor.service') as typeof import('./saldo-devedor.service');
+    const { parseBrl, proposalFinancing, saldoDevedorDoImovel } = require('./saldo-devedor.service') as typeof import('./saldo-devedor.service');
+    // Santander só faz Home Equity com imóvel QUITADO (Fabio 17/12, Adiene: "por que mandou simulação e Santander? Santander não faz imóvel com saldo devedor, o certo seria Creditas"):
+    // com saldo devedor, a aprovação do Santander sai do aviso quando há outra opção. Sozinha fica — foi uma pessoa que rodou (a rodada automática nem abre).
+    if (options.some((o) => /santander/i.test(o.instituicao)) && (await saldoDevedorDoImovel(leadId, cf)) > 0) {
+      const outros = options.filter((o) => !/santander/i.test(o.instituicao));
+      if (outros.length) options = outros;
+    }
     let saldo = parseBrl(cf.saldo_devedor);
     if (!(saldo > 0)) { const p = await proposalFinancing(leadId); if (p && p.quitado === false) saldo = p.falta; }
     if (!(saldo > 0)) return options;
