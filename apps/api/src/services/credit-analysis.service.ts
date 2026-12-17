@@ -2485,8 +2485,13 @@ export async function aiCreditContext(db: Db, leadId: string): Promise<string> {
     }
   };
   const linhas: string[] = [];
+  // Santander com saldo devedor (Fabio 17/12, Adiene): fora de tudo que a IA lê — nem a aprovação antiga dele vale.
+  const sdv = require('./saldo-devedor.service') as typeof import('./saldo-devedor.service');
+  const santanderFora = (await sdv.saldoDevedorDoImovel(leadId, cf).catch(() => 0)) > 0;
+  if (santanderFora && (p1.CREDIMORAR || p2.CREDIMORAR)) linhas.push(`- ${BANK_LABEL_IA.CREDIMORAR}: ${sdv.SANTANDER_FORA_IA}`);
   for (const [bucket, quem] of [[p1, ''], [p2, ' [análise no nome do 2º participante]']] as [Record<string, any>, string][]) {
     for (const bank of ['CREDIMORAR', 'CREDITAS', 'INTER']) {
+      if (bank === 'CREDIMORAR' && santanderFora) continue;
       const r = bucket[bank];
       // Aprovação ANTIGA (Fabio 03/11, Lucas: pré-aprovação da Creditas lida de e-mail em 19/10, reprovada depois no portal — a IA confirmou "R$ 18 mil aprovados" 15 dias depois).
       // Só a pré-aprovação lida de E-MAIL (nunca conferida no portal) envelhece assim; a da leitura do portal segue com as conferências da extensão.
@@ -2499,7 +2504,7 @@ export async function aiCreditContext(db: Db, leadId: string): Promise<string> {
       if (r) linhas.push(`- ${BANK_LABEL_IA[bank]}${quem}: ${descreve(r)} (lido há ${ha(r.updatedAt)})${aviso}`);
     }
   }
-  const aprovados = Object.entries(p1).filter(([, r]: [string, any]) => r && (r.status === 'APPROVED' || r.status === 'CONDITIONAL') && r.approvedValue != null).map(([bank, r]: [string, any]) => ({ bank, rate: r.rate, chosen: r.chosen, firstInstallment: r.firstInstallment }));
+  const aprovados = Object.entries(p1).filter(([bank, r]: [string, any]) => r && !(bank === 'CREDIMORAR' && santanderFora) && (r.status === 'APPROVED' || r.status === 'CONDITIONAL') && r.approvedValue != null).map(([bank, r]: [string, any]) => ({ bank, rate: r.rate, chosen: r.chosen, firstInstallment: r.firstInstallment }));
   const escolha = aprovados.length >= 2 ? pickSimulationBank(aprovados) : null;
   if (escolha) linhas.push(`- Simulação em PDF: ${aprovados.some((a) => a.chosen) ? 'o cliente já escolheu' : 'se o cliente ainda não escolheu, mande só a do primeiro banco na ordem Inter, Creditas, Santander'} → ${BANK_LABEL_IA[escolha.bank]} (${escolha.why}).`);
   // Financiamento Habitacional (Fabio 29/10, Taynara: a IA não via os bancos do FH e disse que "a CAIXA também consta nas opções aprovadas" lendo a simulação do site).
@@ -2525,8 +2530,8 @@ export async function aiCreditContext(db: Db, leadId: string): Promise<string> {
   linhas.push(...(await caixaBrbContext(db, leadId, cf)));
   if (!linhas.length) return '';
   // Renda exigida ou não: vai no ESTADO DO CARD (ai-shared.aiCardState → aiRendaLinha), que toda IA recebe — inclusive o card sem nenhuma análise (Fabio 14/11).
-  const santanderFora = (require('./imovel-terceiro.service') as typeof import('./imovel-terceiro.service')).aiSantanderTerceiroLinha(cf); // Fabio 03/11
-  if (santanderFora) linhas.push(santanderFora);
+  const santanderTerceiro = (require('./imovel-terceiro.service') as typeof import('./imovel-terceiro.service')).aiSantanderTerceiroLinha(cf); // Fabio 03/11
+  if (santanderTerceiro) linhas.push(santanderTerceiro);
   // Santander e Creditas só fazem Home Equity com habite-se (Fabio 06/11).
   const depto = (await db.lead.findUnique({ where: { id: leadId }, select: { pipeline: { select: { department: { select: { name: true } } } } } }))?.pipeline?.department?.name || '';
   if (/home equity/i.test(depto)) {

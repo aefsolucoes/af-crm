@@ -373,7 +373,12 @@ export async function aiCreditContext(leadId: string): Promise<string> {
   const nomes: Record<string, string> = { INTER: 'Inter', CREDITAS: 'Creditas', CREDIMORAR: 'Santander' };
   const { latestPerBank } = require('./credit-analysis.service') as typeof import('./credit-analysis.service');
   const lat = latestPerBank(rows as any);
+  // Santander com saldo devedor (Fabio 17/12, Adiene: "por que insiste em seguir pelo Santander, se o Santander não faz HE para imóveis financiados").
+  const sdv = require('./saldo-devedor.service') as typeof import('./saldo-devedor.service');
+  const cfSd = ((await prisma.lead.findUnique({ where: { id: leadId }, select: { customFields: true } }).catch(() => null))?.customFields || {}) as Record<string, any>;
+  const santanderFora = rows.some((r) => r.bank === 'CREDIMORAR') && (await sdv.saldoDevedorDoImovel(leadId, cfSd).catch(() => 0)) > 0;
   const linhas = ['INTER', 'CREDITAS', 'CREDIMORAR'].map((b) => {
+    if (b === 'CREDIMORAR' && santanderFora) return `- ${nomes[b]}: ${sdv.SANTANDER_FORA_IA}`;
     const v = bankVerdict(rows as any, b);
     const ultima = rows.find((r) => r.bank === b && semRuidoDeSimulacao(r as any) && !(r.kind === 'CHECK' && r.status === 'CHECK'));
     let txt: string;
@@ -1130,7 +1135,9 @@ export async function applyAiExtractedActions(
         const { requestSimulationDocs } = require('./simulation-doc.service') as typeof import('./simulation-doc.service');
         // Financiamento Habitacional (Gilvano 17/11): os PDFs são outros (FH_BRADESCO, FH_ITAU, FH_SANTANDER, FH_INTER) e vai o do banco escolhido. Home Equity: Santander/Inter.
         const fh = await (require('./fh-approval.service') as typeof import('./fh-approval.service')).pdfDoFinanciamento(leadId, action.sendSimulation);
-        const insts = fh === null ? action.sendSimulation.filter((b) => b === 'SANTANDER' || b === 'INTER').slice(0, 1) : fh ? [fh] : [];
+        // Home Equity com saldo devedor: PDF do Santander não vai (Fabio 17/12, Adiene — o Santander só faz imóvel quitado).
+        const sdvSim = fh === null && action.sendSimulation.includes('SANTANDER') ? await (require('./saldo-devedor.service') as typeof import('./saldo-devedor.service')).saldoDevedorDoImovel(leadId, ((await prisma.lead.findUnique({ where: { id: leadId }, select: { customFields: true } }))?.customFields || {}) as Record<string, any>).catch(() => 0) : 0;
+        const insts = fh === null ? action.sendSimulation.filter((b) => (b === 'SANTANDER' && !(sdvSim > 0)) || b === 'INTER').slice(0, 1) : fh ? [fh] : [];
         const r = insts.length ? await requestSimulationDocs(prisma as any, { accountId, leadId, institutions: insts, source: 'AI', skipIfSentWithinHours: 0.25 }) : { created: [], skipped: [] as string[] };
         const quais = r.created.map((c: any) => c.institution).join(', ');
         await prisma.note.create({ data: { leadId: lead.id, type: 'COMMENT', content: r.created.length ? `🤖 A IA pediu o PDF da simulação (${quais}) a pedido do cliente; sai com a logo A&F assim que a extensão baixar do portal.` : !insts.length ? `🤖 A IA quis mandar o PDF da simulação (${action.sendSimulation.join(', ')}), mas não há banco aprovado com PDF ${fh === null ? 'no Home Equity' : 'no Financiamento (escolhido ou aprovado)'} — nada foi pedido. Confira e mande à mão se for o caso.` : `🤖 A IA quis mandar o PDF da simulação, mas já havia um pedido em andamento ou o PDF acabou de ir (${r.skipped.join(', ')}).` } }).catch(() => {});

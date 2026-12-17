@@ -48,6 +48,9 @@ export async function proposalFinancing(leadId: string): Promise<{ quitado: bool
 
 /** Saldo devedor do imóvel: o do card ("Saldo devedor") ou, sem ele, o que a proposta informou. Imóvel "não quitado" sem valor conta como 1 (financiado, valor desconhecido). 0 = quitado ou sem informação.
  *  Usado pra tirar o Santander de quem tem saldo devedor (Fabio 17/12, Adiene: "Santander não faz imóvel com saldo devedor, o certo seria Creditas"). */
+/** O que a IA lê no lugar do Santander quando o imóvel tem saldo devedor (Fabio 17/12, Adiene: a aprovação de outubro seguia valendo pra IA e ela disse "com o Santander já é possível seguir"). */
+export const SANTANDER_FORA_IA = 'NÃO SERVE pra este cliente — o imóvel tem saldo devedor e o Santander só faz Home Equity com imóvel QUITADO. Qualquer aprovação dele (inclusive as antigas) NÃO vale: NUNCA ofereça, sugira nem diga que dá pra seguir pelo Santander, e não use os números dele (valor, parcela, troco). Se o cliente perguntar pelo Santander, explique isso numa frase e siga com as outras opções (Creditas/Inter).';
+
 export async function saldoDevedorDoImovel(leadId: string, cf: Record<string, any>): Promise<number> {
   const doCard = parseBrl(cf?.saldo_devedor);
   if (doCard > 0) return doCard;
