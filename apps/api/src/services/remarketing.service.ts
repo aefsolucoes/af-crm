@@ -100,14 +100,15 @@ export async function listRemarketingStages(accountId: string) {
   });
 }
 
-/** Templates que servem pro remarketing: aprovados, de Marketing/Utilidade, com no máximo a variável {{1}} (primeiro nome) no texto,
+/** Templates que servem pro remarketing: aprovados, de Marketing, com no máximo a variável {{1}} (primeiro nome) no texto,
  *  topo só de texto fixo ou imagem, e sem link com variável. Vai com a prévia (texto, botões, imagem) pra tela mostrar o que sai. */
 export async function remarketingTemplateOptions(accountId: string) {
   const list = await templateBodies(accountId, true);
   const stored = new Set((await prisma.whatsAppTemplateImage.findMany({ where: { accountId }, select: { templateName: true } })).map((t) => t.templateName));
   const out: { name: string; category: string; body: string; footer: string | null; buttons: string[]; image: 'crm' | 'meta' | null; imageLink: string | null }[] = [];
   for (const t of list) {
-    if (t.status !== 'APPROVED' || !['MARKETING', 'UTILITY'].includes(t.category)) continue;
+    // Só Marketing: disparo de remarketing com template de Utilidade fere a regra da Meta (e ela reclassifica/penaliza o número).
+    if (t.status !== 'APPROVED' || t.category !== 'MARKETING') continue;
     const comps: any[] = t.components || [];
     const body = String(comps.find((c) => c.type === 'BODY')?.text || '');
     const vars = Array.from(new Set(Array.from(body.matchAll(/\{\{\s*(\d+)\s*\}\}/g), (m) => m[1])));
