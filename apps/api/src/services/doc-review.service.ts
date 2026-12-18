@@ -401,6 +401,27 @@ export interface ReviewSummary {
   ok: string[];
   /** Pedidos que a leitura de UM arquivo gerou, mas OUTRO arquivo já atende (não vão ao cliente). */
   atendidos?: { doc: string; texto: string; por: string }[];
+  /** A certidão de ônus/matrícula chegou INTEIRA (nenhuma folha/página faltando nem ilegível). Só com ela o CRM fala do proprietário com o cliente (Fabio 18/12). */
+  certidaoInteira?: boolean;
+  /** Todos os documentos recebidos já foram lidos (nenhuma leitura falhou ou ficou pra depois). */
+  todosLidos?: boolean;
+}
+
+const DOC_CERTIDAO = /^(MATRICULA|CERTIDAO DE ONUS)/;
+const semAcentoUp = (s: string) => String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toUpperCase();
+/** Pedido sobre o DONO do imóvel ("ainda mostra X como proprietário", ITBI, escritura) × pedido de PARTE da certidão (folha, página, verso, ilegível). */
+export const FALA_DO_DONO = /propriet[áa]ri|no nome d|em nome d|\bITBI\b|escritura|transmitente|adquirente/i;
+const FALTA_PARTE = /folha|p[áa]gina|verso|frente|complet|inteir|cortad|ileg[ií]vel|capa|continua|segue|faltam?\b/i;
+/** O texto do pedido fala SÓ do dono do imóvel (nada de folha/página faltando). */
+export const pedidoSoDoDono = (t: string) => FALA_DO_DONO.test(t) && !FALTA_PARTE.test(t);
+export const ehRotuloCertidao = (rotulo: string) => DOC_CERTIDAO.test(semAcentoUp(rotulo));
+
+/** A certidão de ônus/matrícula está INTEIRA (Fabio 18/12, Jonathan: a IA leu só a folha 2 de 4, viu o dono ANTIGO e perguntou "quem é essa pessoa pra você" — o imóvel já era
+ *  dele, registro na folha 3): chegou certidão e nenhuma está com pedido de folha/página/verso faltando ou ilegível. Pedido que fala só do dono não conta como "incompleta". Pura. */
+export function certidaoEstaInteira(ok: string[], problemas: { doc: string; texto: string[] }[]): boolean {
+  const comProblema = problemas.filter((p) => ehRotuloCertidao(p.doc));
+  if (!ok.some(ehRotuloCertidao) && !comProblema.length) return false; // nenhuma certidão/matrícula ainda
+  return !comProblema.some((p) => p.texto.some((t) => !pedidoSoDoDono(t)));
 }
 
 /** Arquivo com documento de MAIS DE UMA pessoa (RG do casal no mesmo PDF — Wagner 28/10): a leitura devolve "A; B" no titular; cada pessoa conta como um documento dela. Pura (testável). */
@@ -551,6 +572,9 @@ export function situacaoDosDocumentos(atts: { id: string; fileName?: string | nu
   const vistos = new Set<string>();
   // Matrícula/escritura já no nome do cliente (ou de parente) chegou: a da empresa (loteadora/construtora, matrícula-mãe) fica pra trás — não pergunta mais.
   const temNoNomeDele = atts.some((a) => { const r = cache[a.id]; return !!r && (r.donoSituacao === 'PARTICIPANTE' || r.donoSituacao === 'PARENTE_1GRAU') && /^(MATRICULA|CERTIDAO DE ONUS|ESCRITURA)/.test(r.tipo.normalize('NFD').replace(/[\u0300-\u036f]/g, '')); });
+  // A CERTID\u00c3O/MATR\u00cdCULA mostra o im\u00f3vel no nome dele (ou de parente): o outro nome que outra folha/certid\u00e3o/escritura mostra \u00e9 dono ANTERIOR \u2014 n\u00e3o pergunta (Fabio 18/12, Jonathan:
+  // a folha 2 mostrava os antigos donos e a folha 3 o registro da compra por ele). Escritura no nome dele n\u00e3o basta: a que vale \u00e9 a do cart\u00f3rio de registro.
+  const certidaoNoNomeDele = atts.some((a) => { const r = cache[a.id]; return !!r && (r.donoSituacao === 'PARTICIPANTE' || r.donoSituacao === 'PARENTE_1GRAU') && DOC_CERTIDAO.test(semAcentoUp(r.tipo)); });
   for (const a of (cf._transferenciaPendente ? [] : [...atts].reverse())) { // cliente já disse que não transferiu a escritura: não pergunta de quem é o imóvel
     const r = cache[a.id];
     if (!r || !r.dono || vistos.has(r.dono.toUpperCase())) continue;
@@ -558,6 +582,7 @@ export function situacaoDosDocumentos(atts: { id: string; fileName?: string | nu
     const empresa = r.donoSituacao === 'EMPRESA' || (r.donoSituacao === 'OUTRO_SEM_RELACAO' && ehPessoaJuridica(r.dono)); // leituras antigas (antes de 27/10) vieram como OUTRO_SEM_RELACAO
     if (r.donoSituacao !== 'OUTRO_SEM_RELACAO' && !empresa) continue;
     if (empresa && temNoNomeDele) continue;
+    if (certidaoNoNomeDele) continue;
     vistos.add(r.dono.toUpperCase());
     donoPendente.push({ attachmentId: a.id, doc: r.tipo, dono: r.dono, ...(empresa ? { empresa: true } : {}) });
   }
@@ -789,7 +814,10 @@ export async function reviewReceivedDocs(accountId: string, leadId: string, opts
   // Painel de documentos do card (Fabio 03/11): guarda os pedidos que outro arquivo já atende (só a chave) — o painel mostra o mesmo "o que falta" sem chamar a IA.
   const atendidosKey = atendidos.map((a) => ({ doc: a.doc, texto: a.texto, por: a.por }));
   if (JSON.stringify(atendidosKey) !== JSON.stringify(cf0._docsAtendidos || [])) await prisma.$executeRaw`UPDATE "Lead" SET "customFields" = jsonb_set(COALESCE("customFields", '{}'::jsonb), '{_docsAtendidos}', ${JSON.stringify(atendidosKey)}::jsonb, true) WHERE id = ${leadId}`.catch(() => {});
-  return { novas, problemas, duvidas, donoPendente, ok, atendidos };
+  // Fabio 18/12: o CRM só fala do proprietário do imóvel depois de ler TODOS os documentos e com a certidão de ônus INTEIRA.
+  const certidaoInteira = certidaoEstaInteira(ok, problemas);
+  const todosLidos = atts.every((a) => !info[a.id] || !!cache[a.id]);
+  return { novas, problemas, duvidas, donoPendente, ok, atendidos, certidaoInteira, todosLidos };
 }
 
 /** Dúvidas nascidas da leitura de UM arquivo, conferidas contra TODOS os documentos recebidos e o que já se sabe do cliente (Fabio 13/11: "antes de mandar dúvida para nós …

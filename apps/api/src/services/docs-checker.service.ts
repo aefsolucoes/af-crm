@@ -8,7 +8,7 @@ import { moveLeadToContracting } from './contracting.service';
 import { sendOutboundWhatsApp } from './message.service';
 import { logActivity } from './activity.service';
 import { todayContextLine } from './ai-shared.service';
-import { reviewReceivedDocs, buildDocProblemsMessage } from './doc-review.service';
+import { reviewReceivedDocs, buildDocProblemsMessage, ehRotuloCertidao, pedidoSoDoDono } from './doc-review.service';
 import { marcarConferencia, desmarcarConferencia } from './docs-check-resume.service';
 
 
@@ -802,6 +802,21 @@ export async function checkDocsComplete(accountId: string, leadId: string, io: I
   // Renda dispensada PELA EQUIPE neste card (marca _rendaDispensada; Fabio 20/10, caso Luiz): problema/dúvida em documento de RENDA não segura o card nem gera cobrança.
   if (review) await filtrarRendaDispensada(leadId, review);
   if (review) semDataNoComprovanteDaFc(cfLead, review as any); // comprovante = o da ficha da CAIXA (Fabio 10/12)
+  // PROPRIETÁRIO DO IMÓVEL só depois de ler TODOS os documentos e com a certidão de ônus INTEIRA (Fabio 18/12, Jonathan: a leitura da folha 2 de 4 mostrou os donos ANTIGOS e a IA
+  // perguntou "quem é essa pessoa pra você" — o registro da compra por ele estava na folha 3). Antes disso: a pergunta do dono não sai e o pedido que fala só do dono ("ainda mostra X
+  // como proprietário") fica guardado; o cliente ouve só o que falta da certidão. O card não conclui a documentação com o dono em aberto.
+  const podeFalarDoDono = !!review?.certidaoInteira && !!review?.todosLidos;
+  let donoGuardado: string[] = [];
+  if (review && !podeFalarDoDono) {
+    donoGuardado = review.donoPendente.map((d) => d.dono);
+    for (const p of review.problemas) {
+      if (!ehRotuloCertidao(p.doc)) continue;
+      const sobre = p.texto.filter((t) => pedidoSoDoDono(t));
+      if (sobre.length) { donoGuardado.push(`${p.doc}: ${sobre.join('; ')}`); p.texto = p.texto.filter((t) => !pedidoSoDoDono(t)); }
+    }
+    review.problemas = review.problemas.filter((p) => p.texto.length);
+    if (donoGuardado.length) console.log(`[Docs] ${lead.name} (${leadId}): dono do imóvel em aberto, mas ${review.todosLidos ? 'a certidão de ônus ainda não chegou inteira' : 'ainda há documento sem ler'} — não falo do proprietário com o cliente agora`);
+  }
   // A leitura leva minutos: a IA pode ter sido desligada nesse meio-tempo (Fabio 14/11, Fabricio: a conferência começou com a IA ligada, a equipe desligou durante a leitura e a
   // mensagem saiu mesmo assim). Daqui pra frente vale o estado de AGORA pra falar com o cliente.
   {
@@ -889,7 +904,7 @@ export async function checkDocsComplete(accountId: string, leadId: string, io: I
   }
 
   // Documento do imóvel em nome de OUTRA pessoa (Fabio 15/10): a IA pergunta ao cliente de quem é o imóvel (uma vez por proprietário) e o card espera a resposta; com a resposta a conferência reabre.
-  if (review?.donoPendente.length) {
+  if (review?.donoPendente.length && podeFalarDoDono) {
     const fresh = await prisma.lead.findUnique({ where: { id: leadId }, select: { customFields: true } });
     const cfd = { ...((fresh?.customFields || {}) as Record<string, any>) };
     const ja = new Set<string>(((cfd._donoAskedFor as string[]) || []).map((x) => String(x).toUpperCase()));
@@ -928,7 +943,7 @@ export async function checkDocsComplete(accountId: string, leadId: string, io: I
     }
     return true; // card espera o dono do imóvel ser esclarecido (a pergunta ao cliente já foi feita)
   }
-  if ((lead.customFields as any)?._donoAskedAt && !(lead.customFields as any)?._donoResolvedAt) {
+  if (!donoGuardado.length && (lead.customFields as any)?._donoAskedAt && !(lead.customFields as any)?._donoResolvedAt) {
     const fresh = await prisma.lead.findUnique({ where: { id: leadId }, select: { customFields: true } });
     await prisma.lead.update({ where: { id: leadId }, data: { customFields: { ...((fresh?.customFields || {}) as any), _donoResolvedAt: new Date().toISOString() } as any } });
   }
@@ -1071,6 +1086,19 @@ export async function checkDocsComplete(accountId: string, leadId: string, io: I
       }
     }
     return falouFalta;
+  }
+
+  // Dono do imóvel em aberto esperando a certidão inteira (Fabio 18/12): a documentação não conclui sem esclarecer de quem é o imóvel. Chegou aqui = o cliente não tem mais nada
+  // a mandar (ex.: a certidão incompleta virou ressalva) → a equipe é avisada uma vez pra conferir a certidão e falar do proprietário.
+  if (donoGuardado.length) {
+    const chaveD = donoGuardado.join(' | ').slice(0, 300);
+    const cfG = ((await prisma.lead.findUnique({ where: { id: leadId }, select: { customFields: true } }))?.customFields || {}) as Record<string, any>;
+    if (cfG._donoEmEsperaAviso !== chaveD) {
+      await prisma.$executeRaw`UPDATE "Lead" SET "customFields" = jsonb_set(COALESCE("customFields", '{}'::jsonb), '{_donoEmEsperaAviso}', ${JSON.stringify(chaveD)}::jsonb, true) WHERE id = ${leadId}`;
+      await prisma.note.create({ data: { leadId, type: 'COMMENT', content: `🏠 A documentação parou no PROPRIETÁRIO do imóvel: ${donoGuardado.join(' | ')}. ${review?.todosLidos ? 'A certidão de ônus não chegou inteira' : 'Ainda há documento sem leitura'}, então o CRM não falou do proprietário com o cliente. Confira a certidão e fale com ele.` } }).catch(() => {});
+    }
+    console.log(`[Docs] ${lead.name} (${leadId}): documentação segurada — dono do imóvel em aberto sem a certidão inteira`);
+    return false;
   }
 
   // Só a documentação do COMPRADOR (FH com CAIXA/BRB ou sem banco escolhido; ou quem PEDIU a CAIXA, HE e FH — Fabio 01/11): ainda não é contratação — é a vez da análise da
