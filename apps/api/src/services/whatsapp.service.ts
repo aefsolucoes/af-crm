@@ -1526,6 +1526,11 @@ export async function processIncomingWhatsApp(body: any, accountId: string, io: 
         const { checkPaymentProof } = require('./certidao.service') as typeof import('./certidao.service');
         for (const att of message.attachments || []) checkPaymentProof(prisma, { accountId, leadId, att: { id: att.id, fileName: att.fileName, mimeType: att.mimeType, data: att.data, driveFileId: att.driveFileId }, io }).catch((err: any) => console.warn('[Certidão] comprovante:', err?.message));
       }
+      // Comprovante do boleto da vistoria CAIXA (Fabio 18/12): confere e, se for o pagamento da taxa, a extensão do SIOPI abre a OS (Taxa existente).
+      if (msg.type === 'document' || msg.type === 'image') {
+        const { conferirComprovanteVistoria } = require('./vistoria-caixa.service') as typeof import('./vistoria-caixa.service');
+        for (const att of message.attachments || []) conferirComprovanteVistoria(accountId, leadId, { id: att.id, fileName: att.fileName, mimeType: att.mimeType, data: att.data, driveFileId: att.driveFileId }, io).catch((err: any) => console.warn('[Vistoria CAIXA] comprovante:', err?.message));
+      }
       // "Te mando mais tarde / amanhã" em Aguardando Documentação: agenda a cobrança (antes da janela de 24 h fechar) sem tirar o card da etapa.
       if (msg.type === 'text' && text) {
         const { maybeScheduleDocsFollowUp } = require('./docs-checker.service') as typeof import('./docs-checker.service');

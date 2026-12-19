@@ -3,7 +3,7 @@ import { authMiddleware, AuthRequest } from '../middleware/auth';
 import { leadDaContaParam, leadEhDaConta } from '../middleware/lead-da-conta';
 import { prisma } from '../lib/prisma';
 import { requirePermission } from '../middleware/permission';
-import { solicitarVistoriaCaixa, enviarOsVistoriaCaixa, emitirTaxaVistoriaCaixa, estadoVistoriaCaixa, proximaVistoriaCaixa, gravarVistoriaCaixa, certidaoDaVistoria, boletoAberto, gravarBoletoVistoria } from '../services/vistoria-caixa.service';
+import { solicitarVistoriaCaixa, enviarOsVistoriaCaixa, emitirTaxaVistoriaCaixa, estadoVistoriaCaixa, proximaVistoriaCaixa, gravarVistoriaCaixa, certidaoDaVistoria, boletoAberto, gravarBoletoVistoria, confirmarPagamentoVistoria } from '../services/vistoria-caixa.service';
 
 // Vistoria da CAIXA pelo SIOPI (Fabio 06/11) — botões do bloco CAIXA do card + fila da extensão "SIOPI (A&F)".
 const router = Router();
@@ -79,6 +79,14 @@ router.post('/:leadId/enviar', requirePermission('funnel_manage'), async (req: A
     if ('erro' in r) return res.status(400).json({ error: r.erro });
     res.json({ ok: true, mensagem: r.mensagem });
   } catch (e: any) { res.status(500).json({ error: e?.message || 'Erro ao enviar a OS' }); }
+});
+// Boleto da vistoria pago (Fabio 18/12): "Pagamento confirmado" → a extensão abre a OS (Taxa existente); { aMao: true } = "Já abri a OS" (laudo em 4 dias, 9h/18h).
+router.post('/:leadId/pago', requirePermission('funnel_manage'), async (req: AuthRequest, res: Response) => {
+  try {
+    const r = await confirmarPagamentoVistoria(req.user!.accountId, req.params.leadId, await quem(req), req.body?.aMao === true);
+    if ('erro' in r) return res.status(400).json({ error: r.erro });
+    res.json({ ok: true, mensagem: r.mensagem });
+  } catch (e: any) { res.status(500).json({ error: e?.message || 'Erro ao confirmar o pagamento' }); }
 });
 router.post('/:leadId/report', async (req: AuthRequest, res: Response) => {
   if (!req.body?.etapa) return res.status(400).json({ error: 'etapa obrigatória' });

@@ -3,12 +3,35 @@ import { prisma } from '../lib/prisma';
 /* ── LAUDO da vistoria da CAIXA (Fabio 18/11, Fernanda: "Já salvou o laudo na pasta dela? Precisa checar se o laudo foi aceito como garantia pelo engenheiro").
  * Depois do boleto da vistoria (`_vistoriaCaixa.status = ENVIADA`), a extensão "SIOPI (A&F)" confere a OS pelo código do imóvel (Individual → Ordens de Serviço do
  * imóvel). OS Concluída com laudo → Dados de Engenharia (valor atribuído, compra e venda, "Imóvel Válido como Garantia?", data e validade do laudo) + o PDF do laudo
- * (anexo "Laudo de Engenharia Credenciado" da OS) → pasta IMOVEL ("LAUDO VISTORIA CAIXA.pdf") + anotação + push. Sem laudo ainda → confere de novo em 6 h.
+ * (anexo "Laudo de Engenharia Credenciado" da OS) → pasta IMOVEL ("LAUDO VISTORIA CAIXA.pdf") + anotação + push. Sem laudo ainda → confere de novo no próximo horário.
+ * Fabio 18/12: depois que a OS é ABERTA (boleto pago → "Taxa existente"), a extensão fica parada 4 dias e depois confere 2 vezes por dia, sempre às 9h e às 18h.
  * Estado próprio: `_laudoCaixa` = { status: FILA | RODANDO | AGUARDANDO | SALVO | REPROVADO | ERRO, codigoImovel, situacao, laudo, driveId, proximaEm, tentativas }. */
 
 type Cf = Record<string, any>;
 const LEASE_MS = 10 * 60_000;
-const RECHECAR_MS = 6 * 3600_000;
+/** Fabio 18/12: a OS aberta → a extensão fica parada 4 dias antes da 1ª conferência do laudo. */
+export const ESPERA_LAUDO_MS = 4 * 24 * 3600_000;
+const BRT_MS = 3 * 3600_000; // Brasília = UTC−3 (sem horário de verão)
+
+/** Fabio 18/12: o laudo é conferido "duas conferências por dia, sempre às 9 e às 18 horas" (Brasília). O próximo desses horários DEPOIS de `apos`. Pura (testável). */
+export function proximoHorarioLaudo(apos: Date): Date {
+  const l = new Date(apos.getTime() - BRT_MS); // relógio de Brasília nos campos UTC
+  for (let d = 0; d < 3; d++) {
+    for (const h of [9, 18]) {
+      const c = Date.UTC(l.getUTCFullYear(), l.getUTCMonth(), l.getUTCDate() + d, h) + BRT_MS;
+      if (c > apos.getTime()) return new Date(c);
+    }
+  }
+  return new Date(apos.getTime() + 12 * 3600_000);
+}
+/** "hoje às 18h" / "amanhã às 9h" / "dia 23/12 às 9h" (Brasília). Pura. */
+export function quandoBr(d: Date, agora = new Date()): string {
+  const l = new Date(d.getTime() - BRT_MS), a = new Date(agora.getTime() - BRT_MS);
+  const dia = (x: Date) => Date.UTC(x.getUTCFullYear(), x.getUTCMonth(), x.getUTCDate());
+  const diff = Math.round((dia(l) - dia(a)) / 86_400_000);
+  const h = `${l.getUTCHours()}h${l.getUTCMinutes() ? String(l.getUTCMinutes()).padStart(2, '0') : ''}`;
+  return diff === 0 ? `hoje às ${h}` : diff === 1 ? `amanhã às ${h}` : `dia ${String(l.getUTCDate()).padStart(2, '0')}/${String(l.getUTCMonth() + 1).padStart(2, '0')} às ${h}`;
+}
 
 async function salvarL(leadId: string, mut: (c: Cf) => void): Promise<Cf> {
   const l = await prisma.lead.findUnique({ where: { id: leadId }, select: { customFields: true } });
@@ -45,6 +68,17 @@ async function lerLaudoPdf(base64: string): Promise<{ garantiaAceita: boolean | 
   } catch { return null; }
 }
 
+/** Agenda a conferência do laudo (Fabio 18/12): o 1º horário de 9h/18h depois de `primeira` (OS aberta + 4 dias). Não mexe em laudo já salvo nem em conferência em andamento. */
+export async function agendarLaudoCaixa(leadId: string, primeira: Date): Promise<Date | null> {
+  const l = await prisma.lead.findUnique({ where: { id: leadId }, select: { customFields: true } });
+  const cf = (l?.customFields || {}) as Cf;
+  const st = String((cf._laudoCaixa || {}).status || '');
+  if (['SALVO', 'PENDENCIA', 'REPROVADO', 'FILA', 'RODANDO'].includes(st)) return null;
+  const proxima = proximoHorarioLaudo(primeira);
+  await salvarL(leadId, (x) => { x.status = 'AGUARDANDO'; x.proximaEm = proxima.toISOString(); x.agendadoEm = new Date().toISOString(); x.tentativas = 0; x.codigoImovel = cf._vistoriaCaixa?.codigoImovel || x.codigoImovel || null; delete x.inicio; });
+  return proxima;
+}
+
 /** A equipe pede a conferência do laudo agora (botão/rota). */
 export async function pedirLaudoCaixa(accountId: string, leadId: string, por: string): Promise<string | null> {
   const l = await prisma.lead.findFirst({ where: { id: leadId, accountId }, select: { customFields: true } });
@@ -55,7 +89,7 @@ export async function pedirLaudoCaixa(accountId: string, leadId: string, por: st
   return null;
 }
 
-/** Próximo laudo pra extensão: pedido pela equipe, ou vistoria com boleto enviado e laudo ainda não salvo (de 6 em 6 h). */
+/** Próximo laudo pra extensão: pedido pela equipe, ou conferência agendada (OS aberta + 4 dias, depois às 9h e 18h — `agendarLaudoCaixa`). */
 export async function proximoLaudoCaixa(accountId: string): Promise<any | null> {
   const agora = new Date().toISOString();
   const ids = await prisma.$queryRaw<{ id: string }[]>`
@@ -63,7 +97,6 @@ export async function proximoLaudoCaixa(accountId: string): Promise<any | null> 
       AND COALESCE("customFields"->'_vistoriaCaixa'->>'codigoImovel', '') <> ''
       AND (
         "customFields"->'_laudoCaixa'->>'status' IN ('FILA', 'RODANDO')
-        OR ("customFields"->'_vistoriaCaixa'->>'status' = 'ENVIADA' AND "customFields"->'_laudoCaixa' IS NULL)
         OR ("customFields"->'_laudoCaixa'->>'status' IN ('AGUARDANDO', 'ERRO') AND COALESCE("customFields"->'_laudoCaixa'->>'proximaEm', '') <= ${agora})
       )
     ORDER BY COALESCE("customFields"->'_laudoCaixa'->>'pedidoEm', "customFields"->'_vistoriaCaixa'->>'atualizadoEm') ASC LIMIT 5`;
@@ -72,7 +105,7 @@ export async function proximoLaudoCaixa(accountId: string): Promise<any | null> 
     const cf = (l?.customFields || {}) as Cf;
     const st = (cf._laudoCaixa || {}) as Cf;
     if (st.status === 'RODANDO' && st.inicio && Date.now() - Date.parse(st.inicio) < LEASE_MS) return null; // um por vez
-    if ((st.tentativas || 0) >= 3 && ['RODANDO', 'ERRO'].includes(st.status)) { await salvarL(id, (x) => { x.status = 'ERRO'; x.proximaEm = new Date(Date.now() + RECHECAR_MS).toISOString(); x.tentativas = 0; }); continue; }
+    if ((st.tentativas || 0) >= 3 && ['RODANDO', 'ERRO'].includes(st.status)) { await salvarL(id, (x) => { x.status = 'ERRO'; x.proximaEm = proximoHorarioLaudo(new Date()).toISOString(); x.tentativas = 0; }); continue; }
     const codigo = String(cf._vistoriaCaixa?.codigoImovel || '');
     await salvarL(id, (x) => { x.status = 'RODANDO'; x.inicio = new Date().toISOString(); x.tentativas = (x.tentativas || 0) + 1; x.codigoImovel = codigo; });
     return { tipo: 'laudo', leadId: id, leadName: l!.name, codigoImovel: codigo, os: cf._vistoriaCaixa?.os?.numero || null };
@@ -94,9 +127,10 @@ export async function gravarLaudoCaixa(accountId: string, leadId: string, b: { e
   }
   const lau = b.laudo || null;
   if (!lau) {
-    // OS ainda sem laudo (Emitida, Vistoria Concluída…): confere de novo em 6 h. Anota só quando a situação muda.
-    await salvarL(leadId, (x) => { x.status = 'AGUARDANDO'; x.situacao = b.situacao || null; x.laudoStatus = b.laudoStatus || null; x.os = b.os || x.os || null; x.fim = new Date().toISOString(); x.proximaEm = new Date(Date.now() + RECHECAR_MS).toISOString(); delete x.inicio; x.tentativas = 0; });
-    if (antes.situacao !== b.situacao || antes.status === 'FILA') await note(leadId, `🏠 Laudo da CAIXA: a OS${b.os ? ` ${b.os}` : ''} está "${b.situacao || '—'}"${b.laudoStatus ? ` (laudo: ${b.laudoStatus})` : ''} no SIOPI — ainda sem laudo. Confiro de novo em 6 h.`);
+    // OS ainda sem laudo (Emitida, Vistoria Concluída…): confere de novo no próximo horário — 9h ou 18h (Fabio 18/12). Anota só quando a situação muda.
+    const proxima = proximoHorarioLaudo(new Date());
+    await salvarL(leadId, (x) => { x.status = 'AGUARDANDO'; x.situacao = b.situacao || null; x.laudoStatus = b.laudoStatus || null; x.os = b.os || x.os || null; x.fim = new Date().toISOString(); x.proximaEm = proxima.toISOString(); delete x.inicio; x.tentativas = 0; });
+    if (antes.situacao !== b.situacao || antes.status === 'FILA') await note(leadId, `🏠 Laudo da CAIXA: a OS${b.os ? ` ${b.os}` : ''} está "${b.situacao || '—'}"${b.laudoStatus ? ` (laudo: ${b.laudoStatus})` : ''} no SIOPI — ainda sem laudo. Confiro de novo ${quandoBr(proxima)} (todo dia às 9h e às 18h).`);
     return;
   }
   // Laudo pronto: PDF na pasta IMOVEL.

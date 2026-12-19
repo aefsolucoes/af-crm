@@ -2,6 +2,7 @@ import { prisma } from '../lib/prisma';
 import { sendPushToAccount } from './push.service';
 import { pedirContatoVistoria } from './vistoria-creditas.service';
 import { arquivosDoImovel, moverParaVistoria } from './vistoria-inter.service';
+import { agendarLaudoCaixa, proximoHorarioLaudo, quandoBr, ESPERA_LAUDO_MS } from './laudo-caixa.service';
 
 /**
  * VISTORIA DA CAIXA PELO SIOPI (Fabio 06/11: "uma extensão para solicitar a vistoria de um imóvel na CAIXA"; "todo o processo do SIOPI será nessa extensão").
@@ -16,7 +17,7 @@ import { arquivosDoImovel, moverParaVistoria } from './vistoria-inter.service';
  */
 
 type Io = { to: (room: string) => { emit: (event: string, payload: unknown) => void } } | null | undefined;
-type Estado = 'LENDO' | 'AGUARDANDO_CONTATO' | 'IMOVEL' | 'CADASTRANDO' | 'FILA' | 'RODANDO' | 'OS_PRONTA' | 'ENVIAR' | 'ENVIANDO' | 'DOCUMENTOS' | 'ANEXANDO' | 'TAXA_PRONTA' | 'TAXA' | 'EMITINDO' | 'BOLETO' | 'BAIXANDO_BOLETO' | 'ENVIADA' | 'JA_TEM_OS' | 'OUTRO_CCA' | 'ERRO';
+type Estado = 'LENDO' | 'AGUARDANDO_CONTATO' | 'IMOVEL' | 'CADASTRANDO' | 'FILA' | 'RODANDO' | 'OS_PRONTA' | 'ENVIAR' | 'ENVIANDO' | 'DOCUMENTOS' | 'ANEXANDO' | 'TAXA_PRONTA' | 'TAXA' | 'EMITINDO' | 'BOLETO' | 'BAIXANDO_BOLETO' | 'ENVIADA' | 'PAGO' | 'ABRINDO_OS' | 'OS_ABERTA' | 'ABRIR_OS_ERRO' | 'JA_TEM_OS' | 'OUTRO_CCA' | 'ERRO';
 
 const MODELO = 'claude-sonnet-5';
 const LEASE_MS = 20 * 60_000;
@@ -43,14 +44,14 @@ const SYSTEM_CONTATO = `Você lê a conversa de WhatsApp entre a equipe de uma c
   "contato": { "nome": "...", "telefone": "só dígitos com DDD" } se o cliente (ou a equipe) já disse quem acompanha a vistoria — "pode ser eu" = o próprio cliente; senão null }
 Use só o que está na conversa. Telefone que não aparece = null.`;
 
-async function chamarIA(system: string, content: any[], maxTokens: number): Promise<any | null> {
+async function chamarIA(system: string, content: any[], maxTokens: number, modelo = MODELO): Promise<any | null> {
   const apiKey = process.env.ANTHROPIC_API_KEY;
   if (!apiKey) return null;
   for (let tentativa = 0; tentativa < 2; tentativa++) {
     const res = await fetch('https://api.anthropic.com/v1/messages', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'x-api-key': apiKey, 'anthropic-version': '2023-06-01' },
-      body: JSON.stringify({ model: MODELO, max_tokens: maxTokens, system, messages: [{ role: 'user', content }] }),
+      body: JSON.stringify({ model: modelo, max_tokens: maxTokens, system, messages: [{ role: 'user', content }] }),
     }).catch(() => null);
     if (!res || !res.ok) { console.error('[Vistoria CAIXA] Anthropic', res?.status, res ? (await res.text()).slice(0, 200) : ''); continue; }
     const data = (await res.json()) as { content: { type: string; text?: string }[] };
@@ -366,7 +367,7 @@ export async function processVistoriaCaixa(io?: Io): Promise<void> {
   const rows = await prisma.$queryRaw<{ id: string; accountId: string; status: string; leaseAt: string | null; tentativas: number | null }[]>`
     SELECT id, "accountId", "customFields"->'_vistoriaCaixa'->>'status' AS status, "customFields"->'_vistoriaCaixa'->>'leaseAt' AS "leaseAt",
            ("customFields"->'_vistoriaCaixa'->>'tentativas')::int AS tentativas
-      FROM "Lead" WHERE "customFields"->'_vistoriaCaixa'->>'status' IN ('AGUARDANDO_CONTATO','CADASTRANDO','RODANDO','ENVIANDO','ANEXANDO','EMITINDO','BAIXANDO_BOLETO')`;
+      FROM "Lead" WHERE "customFields"->'_vistoriaCaixa'->>'status' IN ('AGUARDANDO_CONTATO','CADASTRANDO','RODANDO','ENVIANDO','ANEXANDO','EMITINDO','BAIXANDO_BOLETO','ABRINDO_OS')`;
   for (const r of rows) {
     try {
       if (r.status === 'AGUARDANDO_CONTATO') {
@@ -377,27 +378,80 @@ export async function processVistoriaCaixa(io?: Io): Promise<void> {
       }
       if (r.leaseAt && Date.now() - new Date(r.leaseAt).getTime() > LEASE_MS) {
         const tent = (r.tentativas || 0) + 1;
-        if (tent >= 3) {
+        if (tent >= 3 && r.status === 'ABRINDO_OS') {
+          await falhaAbrirOs(r.accountId, r.id, 'a extensão do SIOPI começou 3 vezes e não terminou');
+        } else if (tent >= 3) {
           await gravar(r.id, { status: 'ERRO', erro: 'A extensão do SIOPI começou 3 vezes e não terminou.' });
           await nota(r.id, '⚠️ Vistoria CAIXA: a extensão do SIOPI começou 3 vezes e não terminou. Confira o SIOPI aberto no Chrome (login) e clique de novo em "Solicitar vistoria CAIXA".');
           await push(r.accountId, r.id, '🏠 Vistoria CAIXA travou', 'A extensão do SIOPI não terminou — confira o Chrome.');
-        } else await gravar(r.id, { status: r.status === 'ENVIANDO' ? 'ENVIAR' : r.status === 'ANEXANDO' ? 'DOCUMENTOS' : r.status === 'EMITINDO' ? 'TAXA' : r.status === 'BAIXANDO_BOLETO' ? 'BOLETO' : r.status === 'CADASTRANDO' ? 'IMOVEL' : 'FILA', leaseAt: null, tentativas: tent });
+        } else await gravar(r.id, { status: r.status === 'ENVIANDO' ? 'ENVIAR' : r.status === 'ANEXANDO' ? 'DOCUMENTOS' : r.status === 'EMITINDO' ? 'TAXA' : r.status === 'BAIXANDO_BOLETO' ? 'BOLETO' : r.status === 'CADASTRANDO' ? 'IMOVEL' : r.status === 'ABRINDO_OS' ? 'PAGO' : 'FILA', leaseAt: null, tentativas: tent });
       }
     } catch (e: any) { console.error('[Vistoria CAIXA] poll', r.id, e?.message); }
+  }
+  await lembrarComprovante(io).catch((e: any) => console.error('[Vistoria CAIXA] lembrete do comprovante', e?.message));
+  await laudoDosAntigos().catch((e: any) => console.error('[Vistoria CAIXA] laudo dos antigos', e?.message));
+}
+
+/** Boleto mandado ANTES do fluxo do comprovante (18/12) ou OS aberta à mão sem passar pelo CRM: 4 dias depois do boleto a conferência do laudo começa (9h/18h). */
+async function laudoDosAntigos(): Promise<void> {
+  const limite = new Date(Date.now() - ESPERA_LAUDO_MS).toISOString();
+  const rows = await prisma.$queryRaw<{ id: string }[]>`
+    SELECT id FROM "Lead" WHERE status = 'OPEN' AND archived = false
+      AND "customFields"->'_vistoriaCaixa'->>'status' IN ('ENVIADA','PAGO','ABRIR_OS_ERRO','OS_ABERTA')
+      AND "customFields"->'_laudoCaixa' IS NULL
+      AND COALESCE("customFields"->'_vistoriaCaixa'->>'codigoImovel', '') <> ''
+      AND COALESCE("customFields"->'_vistoriaCaixa'->'boleto'->>'baixadoEm', "customFields"->'_vistoriaCaixa'->>'atualizadoEm', '') <= ${limite}
+    LIMIT 20`;
+  for (const { id } of rows) await agendarLaudoCaixa(id, new Date());
+}
+
+const TEXTO_LEMBRETE_COMPROVANTE = 'Oi! Conseguiu pagar o boleto da vistoria do imóvel? Se já pagou, me manda o comprovante por aqui, por favor, que a gente libera a vistoria.';
+/** Fabio 18/12: "o CRM precisa verificar isso com o cliente com o comprovante de pagamento". Boleto enviado há 2 dias e o comprovante não veio → pergunta UMA vez
+ *  (09h–19h, conversa aberta); conversa fechada → avisa a equipe pra perguntar. */
+async function lembrarComprovante(io?: Io): Promise<void> {
+  const h = new Date(Date.now() - 3 * 3600_000).getUTCHours();
+  if (h < 9 || h >= 19) return;
+  const doisDias = new Date(Date.now() - 2 * 24 * 3600_000).toISOString();
+  const dezDias = new Date(Date.now() - 10 * 24 * 3600_000).toISOString();
+  const rows = await prisma.$queryRaw<{ id: string; accountId: string; name: string }[]>`
+    SELECT id, "accountId", name FROM "Lead" WHERE status = 'OPEN' AND archived = false
+      AND "customFields"->'_vistoriaCaixa'->>'status' = 'ENVIADA'
+      AND "customFields"->'_vistoriaCaixa'->'lembreteComprovanteEm' IS NULL
+      AND "customFields"->'_laudoCaixa' IS NULL
+      AND COALESCE("customFields"->'_vistoriaCaixa'->'boleto'->>'enviadoEm', '') BETWEEN ${dezDias} AND ${doisDias}
+    LIMIT 5`;
+  for (const r of rows) {
+    await gravar(r.id, { lembreteComprovanteEm: new Date().toISOString() });
+    const { whatsappWindowOpen } = require('./approval-notice.service') as typeof import('./approval-notice.service');
+    if (await whatsappWindowOpen(r.id)) {
+      const { sendOutboundWhatsApp } = require('./message.service') as typeof import('./message.service');
+      const out = await sendOutboundWhatsApp({ accountId: r.accountId, leadId: r.id, content: TEXTO_LEMBRETE_COMPROVANTE, io: io as any }).catch((e: any) => ({ success: false, error: e?.message }));
+      if ((out as any)?.success) { await nota(r.id, '🧾 Boleto da vistoria CAIXA enviado há 2 dias e o comprovante não chegou — perguntei ao cliente se pagou e pedi o comprovante.'); continue; }
+    }
+    await nota(r.id, '🧾 Boleto da vistoria CAIXA enviado há 2 dias e o comprovante não chegou. A conversa está fechada: pergunte ao cliente se pagou e peça o comprovante (ou clique em "Pagamento confirmado" no bloco CAIXA).');
+    await push(r.accountId, r.id, `🧾 ${r.name}: comprovante da vistoria`, 'Boleto enviado há 2 dias e o comprovante não veio — pergunte ao cliente.');
   }
 }
 
 /** Fila da extensão: o próximo card em FILA/ENVIAR — cadastra o imóvel, CRIA a OS, anexa a certidão, emite a taxa e manda o boleto ao cliente.
  *  Fabio 12/11: "sempre que a extensão é acionada ela vai até o final e encaminha o boleto ao cliente" (antes FILA parava na OS pronta, sem enviar). */
 export async function proximaVistoriaCaixa(accountId: string): Promise<any | null> {
+  const agora = new Date().toISOString();
   const rows = await prisma.$queryRaw<{ id: string }[]>`
-    SELECT id FROM "Lead" WHERE "accountId" = ${accountId} AND "customFields"->'_vistoriaCaixa'->>'status' IN ('FILA','ENVIAR','DOCUMENTOS','TAXA','BOLETO','IMOVEL')
+    SELECT id FROM "Lead" WHERE "accountId" = ${accountId} AND (
+        "customFields"->'_vistoriaCaixa'->>'status' IN ('FILA','ENVIAR','DOCUMENTOS','TAXA','BOLETO','IMOVEL')
+        OR ("customFields"->'_vistoriaCaixa'->>'status' = 'PAGO' AND COALESCE("customFields"->'_vistoriaCaixa'->>'proximaEm', '') <= ${agora}))
      ORDER BY ("customFields"->'_vistoriaCaixa'->>'status' <> 'FILA') DESC, "updatedAt" ASC LIMIT 1`;
   if (!rows.length) return null;
   const lead = await prisma.lead.findUnique({ where: { id: rows[0].id }, select: { id: true, name: true, customFields: true } });
   if (!lead) return null;
   const cf = (lead.customFields || {}) as Record<string, any>;
   const vc = cf._vistoriaCaixa || {};
+  // Boleto PAGO (Fabio 18/12): a extensão abre a OS no SIOPI — imóvel → Novo → "Continuar OS" → Taxa EXISTENTE (a do boleto pago) → Concluir.
+  if (vc.status === 'PAGO') {
+    await gravar(lead.id, { status: 'ABRINDO_OS', leaseAt: new Date().toISOString() });
+    return { leadId: lead.id, leadName: lead.name, modo: 'ABRIR_OS', codigoImovel: vc.codigoImovel || null, tituloBoleto: vc.boleto?.titulo || null, valorTaxa: vc.boleto?.valor || null, os: { registro: vc.os?.numero || '', sqncl: vc.os?.sqncl || '' } };
+  }
   // IMOVEL (Fabio 19/11): só cadastrar/achar o imóvel no SIOPI — o contato da vistoria ainda não chegou, a OS espera.
   const soImovel = vc.status === 'IMOVEL';
   const enviar = vc.status === 'ENVIAR' || vc.status === 'FILA';
@@ -422,6 +476,9 @@ export async function gravarVistoriaCaixa(accountId: string, leadId: string, bod
   if (!lead) throw new Error('Card não encontrado');
   const etapa = String(body.etapa || '').toUpperCase();
   const campos = (body.campos || []).filter((c) => c?.rotulo).map((c) => `• ${c.rotulo} ${String(c.valor ?? '').slice(0, 160)}`).join('\n');
+  // Abertura da OS depois do boleto pago (Fabio 18/12) — resultado próprio (a OS já existe; nada de "pedir a vistoria de novo").
+  const vcAtual = ((((await prisma.lead.findUnique({ where: { id: leadId }, select: { customFields: true } }))?.customFields || {}) as any)._vistoriaCaixa) || {};
+  if (etapa === 'OS_ABERTA' || etapa === 'TAXA_NAO_PAGA' || vcAtual.status === 'ABRINDO_OS') { await resultadoAbrirOs(accountId, leadId, lead.name, etapa, body as any, vcAtual); return; }
   if (etapa === 'CADASTRADO' || etapa === 'IMOVEL_JA_EXISTIA') {
     const antes = await gravar(leadId, { codigoImovel: body.codigoImovel || null });
     // Rodada só do imóvel (status IMOVEL → CADASTRANDO): o contato chegou nesse meio-tempo → fila da OS; senão volta a esperar o contato.
@@ -562,6 +619,8 @@ export async function estadoVistoriaCaixa(accountId: string, leadId: string) {
     erro: vc.erro || null, faltas: vc.faltas || [],
     contato: String(cf.contato_vistoria || '').trim() || null,
     campos: vc.osPronta?.campos || [],
+    pagamento: vc.pagamento || null, osAberta: vc.osAberta || null, proximaEm: vc.proximaEm || null,
+    laudo: cf._laudoCaixa ? { status: cf._laudoCaixa.status || null, proximaEm: cf._laudoCaixa.proximaEm || null } : null,
   };
 }
 
@@ -647,7 +706,8 @@ export async function boletoAberto(accountId: string, titulo: string, leadId?: s
   return { leadId: alvo };
 }
 
-const TEXTO_BOLETO = (valor?: string) => `Segue o boleto da taxa de avaliação do imóvel (vistoria)${valor ? `, no valor de ${valor}` : ''}. Assim que for pago, a vistoria é agendada com o contato que você nos passou. Qualquer dúvida, estou à disposição.`;
+// Fabio 18/12: o pagamento é conferido pelo COMPROVANTE do cliente — o boleto já pede.
+const TEXTO_BOLETO = (valor?: string) => `Segue o boleto da taxa de avaliação do imóvel (vistoria)${valor ? `, no valor de ${valor}` : ''}. Assim que pagar, me manda o comprovante por aqui, por favor: com ele a gente libera a vistoria, que é agendada com o contato que você nos passou. Qualquer dúvida, estou à disposição.`;
 
 /** Fabio 11/11: junto do boleto, o endereço, a matrícula e o cartório do imóvel — "para que o cliente tenha ciência de qual imóvel ele está pagando a vistoria"
  *  (a Fernanda trocou de imóvel no meio). Vem da ficha lida da certidão (`_vistoriaCaixa.ficha`). Pura (testável). */
@@ -714,4 +774,135 @@ export async function gravarBoletoVistoria(accountId: string, leadId: string, bo
     await push(accountId, leadId, `🏠 ${lead.name}: boleto da vistoria não foi`, `Não enviei o boleto: ${erroEnvio}. Está na pasta IMOVEL.`);
   }
   return { ok: true, enviado };
+}
+
+/* ── Boleto PAGO → OS aberta → laudo (Fabio 18/12: "quando o cliente faz o pagamento do boleto, o CRM precisa verificar isso com o cliente com o comprovante de
+ * pagamento; após isso ele precisa ir em avaliação novamente, como se fosse solicitar um novo, e clicar em taxa existente para abrir a OS. Após isso, a extensão fica
+ * parada por 4 dias, depois ela faz duas conferências por dia para saber se o laudo já saiu, sempre às 9 e às 18 horas").
+ * ENVIADA (boleto com o cliente) → comprovante conferido (ou botão "Pagamento confirmado") → PAGO → extensão: Novo → "Continuar OS" → Taxa existente → Concluir →
+ * OS_ABERTA → `_laudoCaixa` agendado pra 4 dias depois, às 9h/18h. SIOPI sem o pagamento ainda (compensação) → tenta de novo às 9h/18h (até 6 vezes). Tela
+ * desconhecida → ABRIR_OS_ERRO: a equipe abre à mão e clica "Já abri a OS". */
+
+const reais = (n: number | null) => (n ? n.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' }) : '—');
+
+async function resultadoAbrirOs(accountId: string, leadId: string, nome: string, etapa: string, body: { os?: { numero?: string; situacao?: string } | null; texto?: string; erro?: string; jaEstava?: boolean; aviso?: string }, vc: Record<string, any>): Promise<void> {
+  if (etapa === 'OS_ABERTA') {
+    const agora = new Date();
+    await gravar(leadId, { status: 'OS_ABERTA', leaseAt: null, erro: null, proximaEm: null, osAberta: { em: agora.toISOString(), os: body.os || null, jaEstava: !!body.jaEstava, aviso: body.aviso || null } });
+    // OS que JÁ estava aberta (à mão, sem data conhecida): confere no próximo horário; aberta agora: espera os 4 dias.
+    const proxima = await agendarLaudoCaixa(leadId, body.jaEstava ? agora : new Date(agora.getTime() + ESPERA_LAUDO_MS));
+    const osTxt = body.os?.numero ? ` ${body.os.numero}${body.os.situacao ? ` (${body.os.situacao})` : ''}` : '';
+    await nota(leadId, `🏠 OS da vistoria CAIXA${osTxt} ${body.jaEstava ? 'já estava ABERTA no SIOPI' : 'ABERTA no SIOPI com a taxa existente (boleto pago)'} — a engenharia agenda a vistoria com o contato do card.${proxima ? ` O CRM confere o laudo a partir de ${quandoBr(proxima)} e depois todo dia às 9h e às 18h.` : ''}${body.aviso ? `\n⚠️ ${body.aviso} — confira no SIOPI se não saiu taxa nova.` : ''}`);
+    await push(accountId, leadId, `🏠 ${nome}: OS da vistoria aberta`, body.aviso ? `OS aberta, mas ${body.aviso} — confira o SIOPI` : 'Boleto pago e OS aberta no SIOPI — agora é com a engenharia.');
+    return;
+  }
+  if (etapa === 'AGUARDANDO_LOGIN') {
+    await gravar(leadId, { status: 'PAGO', leaseAt: null });
+    if (!vc.avisoLoginEm || Date.now() - new Date(vc.avisoLoginEm).getTime() > 2 * 3600_000) {
+      await gravar(leadId, { avisoLoginEm: new Date().toISOString() });
+      await push(accountId, leadId, '🏠 SIOPI pedindo login', 'Entre no SIOPI no Chrome — a OS da vistoria (boleto pago) abre sozinha depois.');
+    }
+    return;
+  }
+  // O SIOPI ainda não reconhece o pagamento (a compensação do boleto leva até 3 dias úteis): tenta de novo às 9h/18h, até 6 vezes.
+  if (etapa === 'TAXA_NAO_PAGA') {
+    const tent = Number(vc.tentativasPagamento || 0) + 1;
+    if (tent > 6) { await falhaAbrirOs(accountId, leadId, `o SIOPI não reconheceu o pagamento da taxa em 6 tentativas${body.erro ? ` (${body.erro})` : ''}`, body.texto); return; }
+    const proxima = proximoHorarioLaudo(new Date());
+    await gravar(leadId, { status: 'PAGO', leaseAt: null, proximaEm: proxima.toISOString(), tentativasPagamento: tent, erro: body.erro || null });
+    if (tent === 1) await nota(leadId, `⏳ Vistoria CAIXA: o SIOPI ainda não reconhece o pagamento do boleto (a compensação leva até 3 dias úteis)${body.erro ? ` — ${String(body.erro).slice(0, 300)}` : ''}. Tento abrir a OS de novo ${quandoBr(proxima)} (às 9h e às 18h).`);
+    return;
+  }
+  await falhaAbrirOs(accountId, leadId, String(body.erro || etapa || 'erro'), body.texto);
+}
+
+/** A OS não abriu sozinha: a equipe abre à mão. A conferência do laudo fica marcada (4 dias, 9h/18h) e pega a OS aberta à mão. */
+async function falhaAbrirOs(accountId: string, leadId: string, erro: string, texto?: string): Promise<void> {
+  const lead = await prisma.lead.findUnique({ where: { id: leadId }, select: { name: true } });
+  await gravar(leadId, { status: 'ABRIR_OS_ERRO', leaseAt: null, erro: erro.slice(0, 300) });
+  const proxima = await agendarLaudoCaixa(leadId, new Date(Date.now() + ESPERA_LAUDO_MS));
+  await nota(leadId, `⚠️ Vistoria CAIXA: o boleto está pago, mas a extensão NÃO conseguiu abrir a OS no SIOPI — ${erro.slice(0, 300)}.${texto ? `\n${String(texto).slice(0, 800)}` : ''}\nAbra à mão: SIOPI → imóvel → Ordens de Serviço → Novo → "Continuar OS" → Taxa existente → Concluir. Depois clique em "Já abri a OS" no bloco CAIXA.${proxima ? ` (A conferência do laudo já está marcada pra ${quandoBr(proxima)}.)` : ''}`);
+  await push(accountId, leadId, `🏠 ${lead?.name || 'Cliente'}: abrir a OS à mão`, 'Boleto pago, mas a OS não abriu sozinha — Novo → Continuar OS → Taxa existente.');
+}
+
+const SYSTEM_COMPROVANTE = `Você confere um arquivo que o CLIENTE mandou depois de receber o boleto da taxa de avaliação do imóvel (vistoria da CAIXA). Responda APENAS um JSON:
+{"comprovante": true se é um COMPROVANTE/RECIBO de pagamento (boleto, PIX ou transferência) — false para qualquer outro documento ou foto (inclusive o próprio boleto),
+ "efetuado": true só se o pagamento foi EFETUADO — false se agendado, pendente, em processamento, com erro, ou se é só a tela antes de pagar,
+ "valor": "750,00" (o valor pago) ou null,
+ "beneficiario": "nome do beneficiário/favorecido/cedente como está escrito" ou null,
+ "data": "dd/mm/aaaa" (a data do pagamento) ou null}
+Só o que está escrito.`;
+
+async function guardarComprovante(accountId: string, cf: Record<string, any>, data: Buffer, ext: string): Promise<string | null> {
+  const link = String(cf.link_pasta_drive || '').trim();
+  if (!link) return null;
+  try {
+    const google = await import('./google.service');
+    const pasta = await google.createFolder(accountId, 'IMOVEL', google.extractFolderId(link));
+    return (await google.uploadFile(accountId, { name: `COMPROVANTE TAXA VISTORIA CAIXA.${ext}`, mimeType: ext === 'pdf' ? 'application/pdf' : `image/${ext === 'jpg' ? 'jpeg' : ext}`, parentId: pasta.id, data })).id;
+  } catch (e: any) { console.error('[Vistoria CAIXA] comprovante no Drive', e?.message); return null; }
+}
+
+/** O cliente mandou foto/arquivo com o boleto da vistoria em aberto (ENVIADA): se for o COMPROVANTE desse boleto (efetuado, valor da taxa, beneficiário CAIXA,
+ *  pago depois do boleto) → PAGO e a extensão abre a OS. Comprovante com dúvida → não confirma e avisa a equipe. Outro documento → nada. */
+export async function conferirComprovanteVistoria(accountId: string, leadId: string, att: { id: string; fileName?: string | null; mimeType: string; data?: Buffer | Uint8Array | null; driveFileId?: string | null }, io?: Io): Promise<void> {
+  void io;
+  const isPdf = att.mimeType === 'application/pdf';
+  if (!isPdf && !/^image\//.test(att.mimeType)) return;
+  const lead = await prisma.lead.findFirst({ where: { id: leadId, accountId }, select: { name: true, customFields: true } });
+  if (!lead) return;
+  const cf = (lead.customFields || {}) as Record<string, any>;
+  const vc = cf._vistoriaCaixa || {};
+  if (vc.status !== 'ENVIADA' || vc.pagamento?.confirmadoEm) return;
+  if (['SALVO', 'PENDENCIA', 'REPROVADO'].includes(String(cf._laudoCaixa?.status || ''))) return; // laudo já saiu: a OS foi aberta à mão
+  let buffer: Buffer; let mime = att.mimeType;
+  if (att.data && att.data.length) buffer = Buffer.from(att.data);
+  else if (att.driveFileId) ({ buffer, mimeType: mime } = await (await import('./google.service')).downloadDriveFileForVision(accountId, att.driveFileId, att.mimeType));
+  else return;
+  if (!buffer.length || buffer.length > 8 * 1024 * 1024) return;
+  if (!isPdf && !['image/jpeg', 'image/png', 'image/gif', 'image/webp'].includes(mime)) return;
+  const bloco = isPdf ? { type: 'document', source: { type: 'base64', media_type: 'application/pdf', data: buffer.toString('base64') } } : { type: 'image', source: { type: 'base64', media_type: mime, data: buffer.toString('base64') } };
+  const j = await chamarIA(SYSTEM_COMPROVANTE, [bloco, { type: 'text', text: 'Responda o JSON.' }], 300, 'claude-haiku-4-5');
+  if (!j?.comprovante) return; // outro documento: não é com a vistoria
+  const esperado = num((String(vc.taxa?.texto || '').match(/Valor da Taxa:\s*R\$\s*([\d.,]+)/) || [])[1] || vc.boleto?.valor);
+  const pago = num(j.valor);
+  const benef = String(j.beneficiario || '').trim();
+  const dataPag = /^(\d{2})\/(\d{2})\/(\d{4})$/.exec(String(j.data || '').trim());
+  const desde = String(vc.boleto?.baixadoEm || '').slice(0, 10);
+  const motivo = !j.efetuado ? 'o pagamento não aparece como EFETUADO (agendado ou pendente?)'
+    : !pago ? 'não consegui ler o valor pago'
+      : esperado && Math.abs(pago - esperado) > 1 ? `o valor pago (${reais(pago)}) não bate com a taxa (${reais(esperado)})`
+        : benef && !/CAIXA|\bCEF\b|ECONOMICA FEDERAL/i.test(semAcento(benef)) ? `o beneficiário ("${benef}") não é a CAIXA`
+          : dataPag && desde && `${dataPag[3]}-${dataPag[2]}-${dataPag[1]}` < desde ? `a data do pagamento (${j.data}) é de antes do boleto` : '';
+  if (motivo) {
+    await nota(leadId, `⚠️ O cliente mandou um comprovante, mas NÃO confirmei o pagamento do boleto da vistoria CAIXA: ${motivo}. Confira e, se estiver certo, clique em "Pagamento confirmado" no bloco CAIXA.`);
+    await push(accountId, leadId, `🧾 ${lead.name}: confira o comprovante`, `Não confirmei o boleto da vistoria: ${motivo}`.slice(0, 140));
+    return;
+  }
+  // Só um confirma (o cliente pode mandar 2 fotos de uma vez).
+  const n = await prisma.$executeRaw`UPDATE "Lead" SET "customFields" = jsonb_set("customFields", '{_vistoriaCaixa,status}', '"PAGO"'::jsonb) WHERE id = ${leadId} AND "customFields"->'_vistoriaCaixa'->>'status' = 'ENVIADA'`;
+  if (!n) return;
+  const driveId = await guardarComprovante(accountId, cf, buffer, isPdf ? 'pdf' : (mime.split('/')[1] || 'jpg').replace('jpeg', 'jpg'));
+  await gravar(leadId, { status: 'PAGO', leaseAt: null, erro: null, tentativas: 0, proximaEm: null, tentativasPagamento: 0, pagamento: { confirmadoEm: new Date().toISOString(), via: 'COMPROVANTE', valor: j.valor || null, data: j.data || null, beneficiario: benef || null, attachmentId: att.id, driveId } });
+  await nota(leadId, `✅ Comprovante do boleto da vistoria CAIXA conferido (${reais(pago)}${j.data ? `, pago em ${j.data}` : ''})${driveId ? ' e salvo na pasta IMOVEL' : ''}. A extensão do SIOPI abre a OS (Novo → Continuar OS → Taxa existente); depois o CRM espera 4 dias e confere o laudo às 9h e às 18h.`);
+  await push(accountId, leadId, `💸 ${lead.name}: boleto da vistoria pago`, 'Comprovante conferido — a extensão abre a OS no SIOPI.');
+}
+
+/** Botões do bloco CAIXA (Fabio 18/12): "Pagamento confirmado" (a equipe viu o pagamento) → a extensão abre a OS; "Já abri a OS" (aberta à mão) → laudo em 4 dias. */
+export async function confirmarPagamentoVistoria(accountId: string, leadId: string, user: { id: string; nome: string }, aMao: boolean): Promise<{ erro: string } | { mensagem: string }> {
+  const lead = await prisma.lead.findFirst({ where: { id: leadId, accountId }, select: { customFields: true } });
+  if (!lead) return { erro: 'Card não encontrado' };
+  const vc = ((lead.customFields || {}) as any)._vistoriaCaixa || {};
+  if (!['ENVIADA', 'PAGO', 'ABRIR_OS_ERRO'].includes(vc.status)) return { erro: 'Só depois do boleto da vistoria enviado ao cliente.' };
+  const pagamento = vc.pagamento?.confirmadoEm ? vc.pagamento : { confirmadoEm: new Date().toISOString(), via: 'EQUIPE', por: user.nome };
+  if (aMao) {
+    const agora = new Date();
+    await gravar(leadId, { status: 'OS_ABERTA', leaseAt: null, erro: null, pagamento, osAberta: { em: agora.toISOString(), porEquipe: user.nome } });
+    const proxima = await agendarLaudoCaixa(leadId, new Date(agora.getTime() + ESPERA_LAUDO_MS));
+    await nota(leadId, `🏠 ${user.nome}: OS da vistoria CAIXA aberta à mão no SIOPI.${proxima ? ` O CRM confere o laudo a partir de ${quandoBr(proxima)} e depois todo dia às 9h e às 18h.` : ''}`, user.id);
+    return { mensagem: 'Anotado: OS aberta. O CRM confere o laudo em 4 dias, às 9h e às 18h.' };
+  }
+  await gravar(leadId, { status: 'PAGO', leaseAt: null, erro: null, tentativas: 0, proximaEm: null, tentativasPagamento: 0, pagamento });
+  await nota(leadId, `💸 ${user.nome}: pagamento do boleto da vistoria CAIXA confirmado. A extensão do SIOPI abre a OS (Novo → Continuar OS → Taxa existente).`, user.id);
+  return { mensagem: 'A extensão do SIOPI vai abrir a OS (taxa existente).' };
 }

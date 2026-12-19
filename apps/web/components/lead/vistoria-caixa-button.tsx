@@ -17,9 +17,11 @@ interface Estado {
   erro: string | null; faltas: string[];
   contato: string | null;
   campos: { rotulo: string; valor: string }[];
+  pagamento?: { confirmadoEm?: string; via?: string } | null;
+  laudo?: { status: string | null; proximaEm: string | null } | null;
 }
 
-const ANDAMENTO = ['LENDO', 'FILA', 'RODANDO', 'ENVIAR', 'ENVIANDO', 'DOCUMENTOS', 'ANEXANDO', 'TAXA', 'EMITINDO', 'BOLETO', 'BAIXANDO_BOLETO', 'AGUARDANDO_CONTATO'];
+const ANDAMENTO = ['LENDO', 'FILA', 'RODANDO', 'ENVIAR', 'ENVIANDO', 'DOCUMENTOS', 'ANEXANDO', 'TAXA', 'EMITINDO', 'BOLETO', 'BAIXANDO_BOLETO', 'AGUARDANDO_CONTATO', 'ABRINDO_OS'];
 const ROTULO: Record<string, string> = {
   LENDO: 'lendo a certidão do imóvel…',
   AGUARDANDO_CONTATO: 'esperando o contato da vistoria (nome e telefone)',
@@ -35,7 +37,12 @@ const ROTULO: Record<string, string> = {
   EMITINDO: 'extensão emitindo a taxa no SIOPI…',
   BOLETO: 'taxa emitida — baixando o boleto pra mandar ao cliente…',
   BAIXANDO_BOLETO: 'extensão baixando o boleto…',
-  ENVIADA: 'solicitada',
+  ENVIADA: 'boleto com o cliente — esperando o comprovante',
+  // Fabio 18/12: comprovante conferido → a extensão abre a OS (Novo → Continuar OS → Taxa existente) → laudo 4 dias depois, às 9h e 18h.
+  PAGO: 'boleto pago — na fila pra abrir a OS no SIOPI (taxa existente)',
+  ABRINDO_OS: 'extensão abrindo a OS no SIOPI (taxa existente)…',
+  OS_ABERTA: 'OS aberta — esperando o laudo',
+  ABRIR_OS_ERRO: 'pago, mas a OS não abriu sozinha — abra à mão (Novo → Continuar OS → Taxa existente)',
   JA_TEM_OS: 'o imóvel já tem OS no SIOPI',
   OUTRO_CCA: 'imóvel de OUTRO correspondente — pedir alteração à agência por e-mail',
   ERRO: 'parou',
@@ -51,7 +58,7 @@ export function VistoriaCaixaButton({ leadId, onDone }: { leadId: string; onDone
   });
   if (!e) return null;
 
-  async function chamar(acao: 'solicitar' | 'enviar' | 'taxa', corpo?: { novoImovel: true }) {
+  async function chamar(acao: 'solicitar' | 'enviar' | 'taxa' | 'pago', corpo?: { novoImovel: true } | { aMao: true }) {
     setBusy(true);
     try {
       const { data } = await api.post(`/api/vistoria-caixa/${leadId}/${acao}`, corpo);
@@ -67,11 +74,13 @@ export function VistoriaCaixaButton({ leadId, onDone }: { leadId: string; onDone
 
   const st = e.status || '';
   const linha = !st ? 'não pedida'
-    : st === 'ENVIADA' ? `solicitada${e.os?.numero ? ` · OS ${e.os.numero}` : ''}`
+    : st === 'ENVIADA' ? `boleto com o cliente — esperando o comprovante${e.os?.numero ? ` · OS ${e.os.numero}` : ''}`
+    : st === 'OS_ABERTA' ? `OS aberta — laudo${e.laudo?.status === 'SALVO' ? ' salvo' : e.laudo?.proximaEm ? ` conferido a partir de ${new Date(e.laudo.proximaEm).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}` : ' em espera'}`
+    : st === 'ABRIR_OS_ERRO' ? `${ROTULO[st]}${e.erro ? `: ${e.erro}` : ''}`
     : st === 'ERRO' ? `parou: ${e.erro || '—'}`
     : st === 'TAXA_PRONTA' && e.erro ? `falta a taxa: ${e.erro}`
     : `${ROTULO[st] || st}${e.codigoImovel ? ` · imóvel ${e.codigoImovel}` : ''}`;
-  const travado = ANDAMENTO.includes(st) || st === 'ENVIADA' || st === 'OS_PRONTA' || st === 'TAXA_PRONTA';
+  const travado = ANDAMENTO.includes(st) || ['ENVIADA', 'OS_PRONTA', 'TAXA_PRONTA', 'PAGO', 'OS_ABERTA', 'ABRIR_OS_ERRO'].includes(st);
 
   return (
     <div className="mt-2 border-t border-slate-100 pt-2">
@@ -100,6 +109,27 @@ export function VistoriaCaixaButton({ leadId, onDone }: { leadId: string; onDone
           >
             <Send className="h-3 w-3" /> Emitir taxa e mandar boleto
           </button>
+        )}
+        {/* Fabio 18/12: o pagamento é conferido pelo comprovante do cliente (sozinho); o botão é pra quando a equipe confirmou por outro caminho. */}
+        {st === 'ENVIADA' && (
+          <button
+            onClick={() => { if (window.confirm('O cliente pagou o boleto da vistoria?\n\nA extensão do SIOPI abre a OS (Novo → Continuar OS → Taxa existente) e o CRM confere o laudo 4 dias depois, às 9h e às 18h.')) chamar('pago'); }}
+            disabled={busy}
+            title="Boleto pago: a extensão abre a OS no SIOPI com a taxa existente"
+            className="inline-flex items-center gap-1 rounded border border-emerald-200 bg-emerald-50 px-2 py-1 text-[11px] font-medium text-emerald-700 hover:bg-emerald-100 disabled:opacity-50"
+          >
+            <Send className="h-3 w-3" /> Pagamento confirmado
+          </button>
+        )}
+        {st === 'ABRIR_OS_ERRO' && (
+          <>
+            <button onClick={() => chamar('pago')} disabled={busy} title="A extensão tenta abrir a OS de novo (taxa existente)" className="inline-flex items-center gap-1 rounded border border-emerald-200 bg-emerald-50 px-2 py-1 text-[11px] font-medium text-emerald-700 hover:bg-emerald-100 disabled:opacity-50">
+              <Send className="h-3 w-3" /> Tentar abrir a OS de novo
+            </button>
+            <button onClick={() => { if (window.confirm('Você já abriu a OS à mão no SIOPI (Novo → Continuar OS → Taxa existente)?\n\nO CRM confere o laudo 4 dias depois, às 9h e às 18h.')) chamar('pago', { aMao: true }); }} disabled={busy} title="A OS foi aberta à mão: o CRM confere o laudo em 4 dias" className="inline-flex items-center gap-1 rounded border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-50">
+              <Home className="h-3 w-3" /> Já abri a OS
+            </button>
+          </>
         )}
         {/* Cliente trocou de imóvel depois da vistoria pedida (Fabio 10/11): a anterior vai pro histórico e a nova sai da certidão que está na pasta IMOVEL. */}
         {['ENVIADA', 'TAXA_PRONTA', 'OS_PRONTA', 'ERRO'].includes(st) && (
