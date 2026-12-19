@@ -668,7 +668,7 @@ ${ctx.historicoTexto}`;
  *  em site-lead.service.ts pros campos conhecidos). */
 const BUILTIN_LEAD_FIELDS: { key: string; label: string }[] = [
   { key: 'contato_vistoria', label: 'Contato de quem vai ACOMPANHAR A VISTORIA do imóvel — NOME e TELEFONE, mais a relação se disser (ex.: "Maria, inquilina — (11) 99999-0000"; "o próprio cliente — (11) 98888-0000"). Preencha SÓ com nome E telefone (pode ser outra pessoa que não é proponente). Se o cliente disser só QUEM é (ex.: "o corretor", "minha irmã") sem nome e telefone, NÃO preencha — pergunte o nome e o telefone dessa pessoa (Fabio 06/11)' },
-  { key: 'falando_com', label: 'Nome de QUEM ESTÁ FALANDO no WhatsApp quando NÃO é o titular do crédito (ex.: a esposa que preencheu a proposta) — deixe vazio se quem fala é o próprio titular' },
+  { key: 'falando_com', label: 'Nome de QUEM ESTÁ FALANDO no WhatsApp quando NÃO é o titular do crédito (ex.: a esposa que preencheu a proposta) — deixe vazio se quem fala é o próprio titular. Só quando a PRÓPRIA pessoa disser o nome dela ou quem é ("aqui é a Andrea", "sou a esposa dele"). Nome que o cliente usa pra CHAMAR ou PERGUNTAR pelo atendente ("Andréia, né?", "falo com a Andréia?", "oi Andréia", "obrigado Fabio") é o nome de alguém da EQUIPE — NUNCA grave aqui (Fabio 18/12)' },
   { key: 'nome_completo_confirmado', label: 'Preencha "Sim" SÓ no bloco NOME INCOMPLETO NA PROPOSTA, quando o cliente AFIRMAR que no documento o nome é exatamente o que veio na proposta' },
   { key: 'cadastro_confirmado', label: 'Cliente CONFIRMOU que nome, CPF e data de nascimento da proposta estão corretos — preencha "Sim" SÓ quando ele disser isso (resposta à pergunta de confirmação do cadastro)' },
   { key: 'ocorrencias_cliente', label: 'Resposta do cliente à orientação Serasa/SCPC/protesto (bloco RESTRIÇÃO NO NOME): "sem" quando ele disser que conferiu e NÃO há ocorrência; "com" quando confirmar ocorrência — só com esse bloco' },
@@ -776,6 +776,16 @@ export interface AiExtractedAction {
  *  nome em texto legível de propósito, aparece como tag normal na tela do
  *  card, igual "Site"/"Campanha". */
 export const STOP_FOLLOWUP_TAG = 'Pediu pra parar lembretes';
+
+/** Nome completo do usuário da conta cujo PRIMEIRO nome é o mesmo do nome dado (sem acento/caixa), ou null. Usado pra não gravar o atendente
+ *  como "Quem fala no WhatsApp" (Fabio 18/12, Robson/"Andréia né?"). */
+async function nomeDaEquipe(accountId: string, nome: string): Promise<string | null> {
+  const primeiro = (x: unknown) => String(x ?? '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().trim().split(/\s+/)[0] || '';
+  const alvo = primeiro(nome);
+  if (alvo.length < 2) return null;
+  const users = await prisma.user.findMany({ where: { accountId }, select: { name: true } }).catch(() => [] as { name: string }[]);
+  return users.find((u) => primeiro(u.name) === alvo)?.name || null;
+}
 
 /** Aplica o que a IA de auto-resposta decidiu (opcional): mover o card pra
  *  uma das etapas permitidas, preencher campos que o cliente mencionou na
@@ -957,6 +967,16 @@ export async function applyAiExtractedActions(
         const antes = String(cf0.finalidade ?? '').trim();
         const pode = !!nova && (!antes || (cf0._finalidadeAuto === antes && FINALIDADES.indexOf(nova) < FINALIDADES.indexOf(antes as any)));
         if (pode) { patch.finalidade = nova!; patch._finalidadeAuto = nova!; } else delete patch.finalidade;
+      }
+      // Quem fala no WhatsApp ≠ alguém da EQUIPE (Fabio 18/12, Robson: ele perguntou "Andréia né?" pela atendente, a leitura do card gravou falando_com = Andréia
+      // e todo lembrete saiu "Olá, Andréia!"). Nome cujo primeiro nome é o de um usuário da conta é o atendente — não grava (a equipe ainda pode preencher à mão no card).
+      if (patch.falando_com !== undefined) {
+        const equipe = await nomeDaEquipe(accountId, patch.falando_com);
+        if (equipe || !isCallableName(patch.falando_com)) {
+          console.log(`[IA] "Quem fala" ignorado no card ${lead.id}: "${patch.falando_com}"${equipe ? ` é nome da equipe (${equipe})` : ' não é nome'}`);
+          delete patch.falando_com;
+          delete patch.falando_com_relacao;
+        }
       }
       // Contato da vistoria (Fabio 06/11, Fernanda respondeu "o corretor" e o card ficou "Corretor"): só vale com NOME e TELEFONE. Sem telefone não grava — o CRM pede ao
       // cliente o nome e o telefone dessa pessoa (IA do card ligada: ela mesma pergunta, regra no campo).
