@@ -785,6 +785,43 @@ export async function gravarBoletoVistoria(accountId: string, leadId: string, bo
 
 const reais = (n: number | null) => (n ? n.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' }) : '—');
 
+/** Domingo de Páscoa (Meeus/Jones/Butcher) → [mês 0-11, dia]. */
+function pascoa(y: number): [number, number] {
+  const a = y % 19, b = Math.floor(y / 100), c = y % 100, d = Math.floor(b / 4), e = b % 4, f = Math.floor((b + 8) / 25), g = Math.floor((b - f + 1) / 3);
+  const h = (19 * a + b - d - g + 15) % 30, i = Math.floor(c / 4), k = c % 4, l = (32 + 2 * e + 2 * i - h - k) % 7, m = Math.floor((a + 11 * h + 22 * l) / 451);
+  return [Math.floor((h + l - 7 * m + 114) / 31) - 1, ((h + l - 7 * m + 114) % 31) + 1];
+}
+/** Dia útil BANCÁRIO (boleto compensa): sem sábado, domingo, feriado nacional, Carnaval (seg/ter), Sexta-feira Santa, Corpus Christi e 31/12. Pura (testável). */
+export function diaUtilBancario(y: number, m0: number, d: number): boolean {
+  const dt = new Date(Date.UTC(y, m0, d));
+  if (dt.getUTCDay() === 0 || dt.getUTCDay() === 6) return false;
+  const md = `${String(dt.getUTCMonth() + 1).padStart(2, '0')}-${String(dt.getUTCDate()).padStart(2, '0')}`;
+  if (['01-01', '04-21', '05-01', '09-07', '10-12', '11-02', '11-15', '11-20', '12-25', '12-31'].includes(md)) return false;
+  const [pm, pd] = pascoa(dt.getUTCFullYear());
+  const dias = Math.round((dt.getTime() - Date.UTC(dt.getUTCFullYear(), pm, pd)) / 86_400_000);
+  return ![-48, -47, -2, 60].includes(dias);
+}
+const BRT_MS = 3 * 3600_000;
+const ehDiaUtil = (x: Date) => { const l = new Date(x.getTime() - BRT_MS); return diaUtilBancario(l.getUTCFullYear(), l.getUTCMonth(), l.getUTCDate()); };
+/** O próximo 9h/18h que cai em dia útil bancário. */
+export function proximoHorarioUtil(apos: Date): Date {
+  let p = proximoHorarioLaudo(apos);
+  for (let i = 0; i < 30 && !ehDiaUtil(p); i++) p = proximoHorarioLaudo(p);
+  return p;
+}
+
+/** Fabio 18/12: "o pagamento só é confirmado no dia seguinte, tirando fds e feriados" — a extensão tenta abrir a OS às 9h do 1º dia ÚTIL depois do pagamento
+ *  (data do comprovante; sem data, hoje). Se esse dia já passou → agora. Pura (testável). */
+export function abrirOsAPartirDe(dataPagamento?: string | null, agora = new Date()): Date {
+  const m = /^(\d{2})\/(\d{2})\/(\d{4})$/.exec(String(dataPagamento || '').trim());
+  const hoje = new Date(agora.getTime() - BRT_MS);
+  const [a, me, d] = m ? [Number(m[3]), Number(m[2]) - 1, Number(m[1])] : [hoje.getUTCFullYear(), hoje.getUTCMonth(), hoje.getUTCDate()];
+  let n = 1;
+  while (n < 15 && !diaUtilBancario(a, me, d + n)) n++;
+  const alvo = new Date(Date.UTC(a, me, d + n, 9) + BRT_MS);
+  return alvo.getTime() > agora.getTime() ? alvo : agora;
+}
+
 async function resultadoAbrirOs(accountId: string, leadId: string, nome: string, etapa: string, body: { os?: { numero?: string; situacao?: string } | null; texto?: string; erro?: string; jaEstava?: boolean; aviso?: string }, vc: Record<string, any>): Promise<void> {
   if (etapa === 'OS_ABERTA') {
     const agora = new Date();
@@ -808,9 +845,9 @@ async function resultadoAbrirOs(accountId: string, leadId: string, nome: string,
   if (etapa === 'TAXA_NAO_PAGA') {
     const tent = Number(vc.tentativasPagamento || 0) + 1;
     if (tent > 6) { await falhaAbrirOs(accountId, leadId, `o SIOPI não reconheceu o pagamento da taxa em 6 tentativas${body.erro ? ` (${body.erro})` : ''}`, body.texto); return; }
-    const proxima = proximoHorarioLaudo(new Date());
+    const proxima = proximoHorarioUtil(new Date());
     await gravar(leadId, { status: 'PAGO', leaseAt: null, proximaEm: proxima.toISOString(), tentativasPagamento: tent, erro: body.erro || null });
-    if (tent === 1) await nota(leadId, `⏳ Vistoria CAIXA: o SIOPI ainda não reconhece o pagamento do boleto (a compensação leva até 3 dias úteis)${body.erro ? ` — ${String(body.erro).slice(0, 300)}` : ''}. Tento abrir a OS de novo ${quandoBr(proxima)} (às 9h e às 18h).`);
+    if (tent === 1) await nota(leadId, `⏳ Vistoria CAIXA: o SIOPI ainda não reconhece o pagamento do boleto${body.erro ? ` — ${String(body.erro).slice(0, 300)}` : ''}. Tento abrir a OS de novo ${quandoBr(proxima)} (às 9h e às 18h dos dias úteis).`);
     return;
   }
   await falhaAbrirOs(accountId, leadId, String(body.erro || etapa || 'erro'), body.texto);
@@ -883,8 +920,9 @@ export async function conferirComprovanteVistoria(accountId: string, leadId: str
   const n = await prisma.$executeRaw`UPDATE "Lead" SET "customFields" = jsonb_set("customFields", '{_vistoriaCaixa,status}', '"PAGO"'::jsonb) WHERE id = ${leadId} AND "customFields"->'_vistoriaCaixa'->>'status' = 'ENVIADA'`;
   if (!n) return;
   const driveId = await guardarComprovante(accountId, cf, buffer, isPdf ? 'pdf' : (mime.split('/')[1] || 'jpg').replace('jpeg', 'jpg'));
-  await gravar(leadId, { status: 'PAGO', leaseAt: null, erro: null, tentativas: 0, proximaEm: null, tentativasPagamento: 0, pagamento: { confirmadoEm: new Date().toISOString(), via: 'COMPROVANTE', valor: j.valor || null, data: j.data || null, beneficiario: benef || null, attachmentId: att.id, driveId } });
-  await nota(leadId, `✅ Comprovante do boleto da vistoria CAIXA conferido (${reais(pago)}${j.data ? `, pago em ${j.data}` : ''})${driveId ? ' e salvo na pasta IMOVEL' : ''}. A extensão do SIOPI abre a OS (Novo → Continuar OS → Taxa existente); depois o CRM espera 4 dias e confere o laudo às 9h e às 18h.`);
+  const abrirEm = abrirOsAPartirDe(j.data);
+  await gravar(leadId, { status: 'PAGO', leaseAt: null, erro: null, tentativas: 0, proximaEm: abrirEm.toISOString(), tentativasPagamento: 0, pagamento: { confirmadoEm: new Date().toISOString(), via: 'COMPROVANTE', valor: j.valor || null, data: j.data || null, beneficiario: benef || null, attachmentId: att.id, driveId } });
+  await nota(leadId, `✅ Comprovante do boleto da vistoria CAIXA conferido (${reais(pago)}${j.data ? `, pago em ${j.data}` : ''})${driveId ? ' e salvo na pasta IMOVEL' : ''}. A extensão do SIOPI abre a OS (Novo → Continuar OS → Taxa existente) ${abrirEm.getTime() > Date.now() + 60_000 ? `${quandoBr(abrirEm)} — o SIOPI só reconhece o pagamento no dia útil seguinte` : 'agora'}; depois o CRM espera 4 dias e confere o laudo às 9h e às 18h.`);
   await push(accountId, leadId, `💸 ${lead.name}: boleto da vistoria pago`, 'Comprovante conferido — a extensão abre a OS no SIOPI.');
 }
 
@@ -902,7 +940,10 @@ export async function confirmarPagamentoVistoria(accountId: string, leadId: stri
     await nota(leadId, `🏠 ${user.nome}: OS da vistoria CAIXA aberta à mão no SIOPI.${proxima ? ` O CRM confere o laudo a partir de ${quandoBr(proxima)} e depois todo dia às 9h e às 18h.` : ''}`, user.id);
     return { mensagem: 'Anotado: OS aberta. O CRM confere o laudo em 4 dias, às 9h e às 18h.' };
   }
-  await gravar(leadId, { status: 'PAGO', leaseAt: null, erro: null, tentativas: 0, proximaEm: null, tentativasPagamento: 0, pagamento });
-  await nota(leadId, `💸 ${user.nome}: pagamento do boleto da vistoria CAIXA confirmado. A extensão do SIOPI abre a OS (Novo → Continuar OS → Taxa existente).`, user.id);
-  return { mensagem: 'A extensão do SIOPI vai abrir a OS (taxa existente).' };
+  // Pagamento novo: o SIOPI só reconhece no dia útil seguinte (Fabio 18/12) → 9h dele. "Tentar de novo" (já tinha falhado) → agora.
+  const abrirEm = vc.status === 'ENVIADA' ? abrirOsAPartirDe(pagamento.data || null) : new Date();
+  const depois = abrirEm.getTime() > Date.now() + 60_000 ? quandoBr(abrirEm) : 'agora';
+  await gravar(leadId, { status: 'PAGO', leaseAt: null, erro: null, tentativas: 0, proximaEm: abrirEm.toISOString(), tentativasPagamento: 0, pagamento });
+  await nota(leadId, `💸 ${user.nome}: pagamento do boleto da vistoria CAIXA confirmado. A extensão do SIOPI abre a OS (Novo → Continuar OS → Taxa existente) ${depois}.`, user.id);
+  return { mensagem: `A extensão do SIOPI abre a OS (taxa existente) ${depois}.` };
 }

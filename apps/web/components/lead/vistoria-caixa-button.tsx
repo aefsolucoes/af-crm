@@ -39,7 +39,7 @@ const ROTULO: Record<string, string> = {
   BAIXANDO_BOLETO: 'extensão baixando o boleto…',
   ENVIADA: 'boleto com o cliente — esperando o comprovante',
   // Fabio 18/12: comprovante conferido → a extensão abre a OS (Novo → Continuar OS → Taxa existente) → laudo 4 dias depois, às 9h e 18h.
-  PAGO: 'boleto pago — na fila pra abrir a OS no SIOPI (taxa existente)',
+  PAGO: 'boleto pago — a OS abre no SIOPI no dia útil seguinte ao pagamento (taxa existente)',
   ABRINDO_OS: 'extensão abrindo a OS no SIOPI (taxa existente)…',
   OS_ABERTA: 'OS aberta — esperando o laudo',
   ABRIR_OS_ERRO: 'pago, mas a OS não abriu sozinha — abra à mão (Novo → Continuar OS → Taxa existente)',
@@ -113,7 +113,7 @@ export function VistoriaCaixaButton({ leadId, onDone }: { leadId: string; onDone
         {/* Fabio 18/12: o pagamento é conferido pelo comprovante do cliente (sozinho); o botão é pra quando a equipe confirmou por outro caminho. */}
         {st === 'ENVIADA' && (
           <button
-            onClick={() => { if (window.confirm('O cliente pagou o boleto da vistoria?\n\nA extensão do SIOPI abre a OS (Novo → Continuar OS → Taxa existente) e o CRM confere o laudo 4 dias depois, às 9h e às 18h.')) chamar('pago'); }}
+            onClick={() => { if (window.confirm('O cliente pagou o boleto da vistoria?\n\nA extensão do SIOPI abre a OS (Novo → Continuar OS → Taxa existente) às 9h do próximo dia útil (o SIOPI só reconhece o pagamento no dia útil seguinte) e o CRM confere o laudo 4 dias depois, às 9h e às 18h.')) chamar('pago'); }}
             disabled={busy}
             title="Boleto pago: a extensão abre a OS no SIOPI com a taxa existente"
             className="inline-flex items-center gap-1 rounded border border-emerald-200 bg-emerald-50 px-2 py-1 text-[11px] font-medium text-emerald-700 hover:bg-emerald-100 disabled:opacity-50"
