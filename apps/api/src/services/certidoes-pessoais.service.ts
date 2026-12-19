@@ -221,7 +221,7 @@ export type CertClaim = { leadId: string; leadName: string; job: CertJob };
 
 /** A extensão pergunta "tem certidão pra emitir?" (a cada 30 s). Uma por vez na conta; sem sinal há 15 min = falhou (janela fechada/Chrome travado). */
 export async function claimCertidaoPessoal(accountId: string): Promise<CertClaim | null> {
-  const rows = await prisma.$queryRaw<{ id: string; name: string; customFields: any }[]>`SELECT id, name, "customFields" FROM "Lead" WHERE "accountId" = ${accountId} AND "customFields"->>'_certPend' = 'true' LIMIT 50`;
+  const rows = await prisma.$queryRaw<{ id: string; name: string; customFields: any }[]>`SELECT id, name, "customFields" FROM "Lead" WHERE "accountId" = ${accountId} AND status <> 'LOST' AND "customFields"->>'_certPend' = 'true' LIMIT 50`; // card em Perdidos: nada (Fabio 19/12)
   let ocupado = false;
   let melhor: { leadId: string; leadName: string; job: CertJob } | null = null;
   for (const r of rows) {

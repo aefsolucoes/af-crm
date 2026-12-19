@@ -308,24 +308,27 @@ export async function claimCertidao(db: Db, p: { accountId: string }): Promise<C
   await expireStuck(db, p.accountId);
   await retryCertidaoDrive(db, p.accountId).catch((e) => console.warn('[Certidão] reenvio ao Drive falhou:', e?.message));
   const now = new Date();
+  // Card em Perdidos (Fabio 19/12): a extensão não faz nada dele — o pedido fica parado (não sai da fila) enquanto o card estiver lá.
+  const perdidos = (await db.$queryRaw<{ leadId: string }[]>`SELECT DISTINCT r."leadId" FROM "CertidaoRequest" r JOIN "Lead" l ON l.id = r."leadId" WHERE r."accountId" = ${p.accountId} AND l.status = 'LOST' AND r.status IN ('FIND', 'REQUESTED', 'AWAITING_PAYMENT', 'ISSUED')`).map((x) => x.leadId);
+  const vivo = { leadId: { notIn: perdidos } };
   const toJob = async (r: { id: string; leadId: string; uf: string; cidade: string; cartorio: string; matricula: string; protocolo: string | null; numeroRegistral: string | null; pedidoPor: string; endereco: unknown }, phase: CertidaoJob['phase']): Promise<CertidaoJob> => {
     const lead = await db.lead.findUnique({ where: { id: r.leadId }, select: { name: true } });
     return { id: r.id, phase, leadId: r.leadId, leadName: lead?.name || 'Sem nome', uf: r.uf, cidade: r.cidade, cartorio: r.cartorio, matricula: r.matricula, protocolo: r.protocolo, numeroRegistral: r.numeroRegistral, pedidoPor: r.pedidoPor === 'ENDERECO' ? 'ENDERECO' : 'MATRICULA', endereco: (r.endereco as EnderecoCertidao | null) || null };
   };
   // 0) achar o cartório no Mapa do ONR (antes do pedido)
-  const achar = await db.certidaoRequest.findMany({ where: { accountId: p.accountId, status: 'FIND' }, orderBy: { createdAt: 'asc' }, take: 3 });
+  const achar = await db.certidaoRequest.findMany({ where: { accountId: p.accountId, status: 'FIND', ...vivo }, orderBy: { createdAt: 'asc' }, take: 3 });
   for (const r of achar) {
     const c = await db.certidaoRequest.updateMany({ where: { id: r.id, status: 'FIND' }, data: { status: 'FINDING', startedAt: now, detail: 'A extensão está procurando o cartório no Mapa do ONR pelo endereço.' } });
     if (c.count) return toJob(r, 'FIND');
   }
   // 1) pedido novo — só das 07h às 20h (o PIX vence no mesmo dia às 23:59): fora disso fica na fila
-  const novos = podePedirCertidaoAgora() ? await db.certidaoRequest.findMany({ where: { accountId: p.accountId, status: 'REQUESTED' }, orderBy: { createdAt: 'asc' }, take: 3 }) : [];
+  const novos = podePedirCertidaoAgora() ? await db.certidaoRequest.findMany({ where: { accountId: p.accountId, status: 'REQUESTED', ...vivo }, orderBy: { createdAt: 'asc' }, take: 3 }) : [];
   for (const r of novos) {
     const c = await db.certidaoRequest.updateMany({ where: { id: r.id, status: 'REQUESTED' }, data: { status: 'RUNNING', startedAt: now, detail: 'A extensão pegou o pedido e está preenchendo o portal.' } });
     if (c.count) return toJob(r, 'ORDER');
   }
   // 2) pedido feito, PIX ainda não capturado
-  const semPix = await db.certidaoRequest.findMany({ where: { accountId: p.accountId, status: 'AWAITING_PAYMENT', protocolo: { not: null }, pixCode: null, attempts: { lt: PIX_MAX_ATTEMPTS }, OR: [{ nextCheckAt: null }, { nextCheckAt: { lte: now } }] }, orderBy: { createdAt: 'asc' }, take: 3 });
+  const semPix = await db.certidaoRequest.findMany({ where: { accountId: p.accountId, ...vivo, status: 'AWAITING_PAYMENT', protocolo: { not: null }, pixCode: null, attempts: { lt: PIX_MAX_ATTEMPTS }, OR: [{ nextCheckAt: null }, { nextCheckAt: { lte: now } }] }, orderBy: { createdAt: 'asc' }, take: 3 });
   for (const r of semPix) {
     const c = await db.certidaoRequest.updateMany({ where: { id: r.id, status: 'AWAITING_PAYMENT', pixCode: null, attempts: r.attempts }, data: { attempts: { increment: 1 }, nextCheckAt: new Date(now.getTime() + 4 * 60_000), startedAt: now } });
     if (c.count) return toJob(r, 'PIX');
@@ -336,13 +339,13 @@ export async function claimCertidao(db: Db, p: { accountId: string }): Promise<C
   // Fabio 30/10: PIX não pago NÃO é conferido de 4 em 4 h — às 20h a IA pergunta ao cliente se deu certo e só consulta quando ele diz que pagou.
   if (foraDoHorario()) return null;
   // (botão "Buscar certidão agora" = forceCheck: uma busca avulsa mesmo sem pagamento confirmado)
-  const aguardando = await db.certidaoRequest.findMany({ where: { accountId: p.accountId, status: 'AWAITING_PAYMENT', protocolo: { not: null }, AND: [{ OR: [{ nextCheckAt: null }, { nextCheckAt: { lte: now } }] }, { OR: [{ pixCode: { not: null }, paidAt: { not: null } }, { forceCheck: true }] }] }, orderBy: { createdAt: 'asc' }, take: 3 });
+  const aguardando = await db.certidaoRequest.findMany({ where: { accountId: p.accountId, ...vivo, status: 'AWAITING_PAYMENT', protocolo: { not: null }, AND: [{ OR: [{ nextCheckAt: null }, { nextCheckAt: { lte: now } }] }, { OR: [{ pixCode: { not: null }, paidAt: { not: null } }, { forceCheck: true }] }] }, orderBy: { createdAt: 'asc' }, take: 3 });
   for (const r of aguardando) {
     const c = await db.certidaoRequest.updateMany({ where: { id: r.id, status: 'AWAITING_PAYMENT' }, data: { forceCheck: false, nextCheckAt: new Date(now.getTime() + PAID_CHECK_EVERY_MIN * 60_000) } });
     if (c.count) return toJob(r, 'COLLECT');
   }
   // Pedido JÁ EMITIDO que a equipe mandou baixar de novo (botão do card): pega os arquivos que faltavam (o ONR devolve matrícula + certidão de ônus).
-  const reabaixar = await db.certidaoRequest.findMany({ where: { accountId: p.accountId, status: 'ISSUED', protocolo: { not: null }, forceCheck: true }, orderBy: { createdAt: 'asc' }, take: 3 });
+  const reabaixar = await db.certidaoRequest.findMany({ where: { accountId: p.accountId, ...vivo, status: 'ISSUED', protocolo: { not: null }, forceCheck: true }, orderBy: { createdAt: 'asc' }, take: 3 });
   for (const r of reabaixar) {
     const c = await db.certidaoRequest.updateMany({ where: { id: r.id, status: 'ISSUED', forceCheck: true }, data: { forceCheck: false } });
     if (c.count) return toJob(r, 'COLLECT');

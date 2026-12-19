@@ -110,7 +110,7 @@ function condicoesDaAprovacao(cf: Record<string, any>) {
 /** Fila da extensão. */
 export async function proximaSimulacaoCaixa(accountId: string): Promise<any | null> {
   const rows = await prisma.$queryRaw<{ id: string }[]>`
-    SELECT id FROM "Lead" WHERE "accountId" = ${accountId} AND "customFields"->'_caixaSimulacao'->>'status' IN ('FILA','RODANDO')
+    SELECT id FROM "Lead" WHERE "accountId" = ${accountId} AND status <> 'LOST' AND "customFields"->'_caixaSimulacao'->>'status' IN ('FILA','RODANDO') -- card em Perdidos: nada (Fabio 19/12)
      ORDER BY "updatedAt" ASC LIMIT 5`;
   for (const { id } of rows) {
     const lead = await prisma.lead.findUnique({ where: { id }, select: { name: true, customFields: true, pipeline: { select: { department: { select: { name: true } } } } } });

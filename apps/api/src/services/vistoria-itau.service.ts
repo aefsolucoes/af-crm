@@ -276,7 +276,7 @@ export async function requestItauVistoria(accountId: string, leadId: string, use
 
 /** A extensão pergunta "tem formulário do Itaú pra preencher?". Um por vez; RUNNING sem sinal há 20 min = falha. */
 export async function claimItauVistoria(accountId: string): Promise<{ leadId: string; leadName: string; proposta: string; dados: DadosItau; faltando: string[] } | null> {
-  const rows = await prisma.$queryRaw<{ id: string; name: string; customFields: any }[]>`SELECT id, name, "customFields" FROM "Lead" WHERE "accountId" = ${accountId} AND archived = false AND "customFields"->'_vistItau'->>'status' IN ('REQUESTED','RUNNING') ORDER BY "updatedAt" ASC LIMIT 5`;
+  const rows = await prisma.$queryRaw<{ id: string; name: string; customFields: any }[]>`SELECT id, name, "customFields" FROM "Lead" WHERE "accountId" = ${accountId} AND archived = false AND status <> 'LOST' AND "customFields"->'_vistItau'->>'status' IN ('REQUESTED','RUNNING') ORDER BY "updatedAt" ASC LIMIT 5`;
   for (const r of rows) {
     const st = ((r.customFields || {}) as Cf)._vistItau as St;
     if (st.status === 'RUNNING') {

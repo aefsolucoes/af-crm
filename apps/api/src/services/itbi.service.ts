@@ -257,7 +257,7 @@ export async function claimItbi(accountId: string) {
     await salvarChave(id, '_itbi', { ...it, status: attempts >= 3 ? 'FAILED' : 'REQUESTED', attempts, claimedAt: null, detail: 'a extensão parou de dar sinal' });
     if (attempts >= 3) await nota(id, '⚠️ ITBI: a extensão parou 3 vezes sem terminar — confira a janela do portal da Receita DF.');
   }
-  const fila = await prisma.$queryRaw<{ id: string; name: string }[]>`SELECT id, name FROM "Lead" WHERE "accountId" = ${accountId} AND "customFields"->'_itbi'->>'status' = 'REQUESTED' ORDER BY "customFields"->'_itbi'->>'requestedAt' ASC LIMIT 1`;
+  const fila = await prisma.$queryRaw<{ id: string; name: string }[]>`SELECT id, name FROM "Lead" WHERE "accountId" = ${accountId} AND status <> 'LOST' AND "customFields"->'_itbi'->>'status' = 'REQUESTED' ORDER BY "customFields"->'_itbi'->>'requestedAt' ASC LIMIT 1`;
   if (!fila.length) return null;
   const { id: leadId, name } = fila[0];
   const it = (await cfOf(leadId))._itbi as Itbi;

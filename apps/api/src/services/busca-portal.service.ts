@@ -47,7 +47,7 @@ export async function claimBuscas(accountId: string, bank: string, limit = 1): P
   if (!BUSCA_BANKS.includes(bank)) return [];
   const vencido = new Date(Date.now() - LEASE_MS).toISOString();
   const rows = await prisma.$queryRaw<{ id: string }[]>`
-    SELECT id FROM "Lead" WHERE "accountId" = ${accountId} AND archived = false
+    SELECT id FROM "Lead" WHERE "accountId" = ${accountId} AND archived = false AND status <> 'LOST' -- card em Perdidos: a extensão não faz nada dele (Fabio 19/12)
       AND ("customFields"->'_buscaPortal'->${bank}->>'status' = 'FILA'
         OR ("customFields"->'_buscaPortal'->${bank}->>'status' = 'RODANDO' AND "customFields"->'_buscaPortal'->${bank}->>'inicio' < ${vencido}))
     ORDER BY "customFields"->'_buscaPortal'->${bank}->>'pedidoEm' ASC LIMIT ${limit}`;

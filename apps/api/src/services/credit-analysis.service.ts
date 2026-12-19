@@ -645,12 +645,33 @@ const notPausedAuto = (pausedIds: string[]) => ({ NOT: { AND: [{ requestedById: 
 const scrLockedLeadIds = async (db: Db, accountId: string) => (await db.$queryRaw<{ id: string }[]>`SELECT id FROM "Lead" WHERE "accountId" = ${accountId} AND "customFields"->'_scrCreditas'->>'status' IN ('PENDING', 'ASKED', 'SENDING')`).map((r) => r.id);
 const notScrLocked = (lockedIds: string[]) => ({ NOT: { AND: [{ bank: 'CREDITAS' }, { kind: 'CHECK' }, { requestedById: null }, { leadId: { in: lockedIds } }] } });
 
+/** Fabio 19/12: "todo cliente que for para Perdido, a extensão deve suspender qualquer coisa que esteja fazendo desse cliente". Card em Perdidos (LOST): toda rodada/conferência
+ *  na fila ou em execução vira FAILED com "RODADA ANULADA — SUSPENSA…" (a refação automática e a retomada das 7h não mexem nisso; a que está rodando recebe `cancelled` no próximo
+ *  passo e a extensão larga a aba do banco). Só passa o que uma PESSOA pediu na tela depois que o card foi pra Perdidos. Roda a cada leitura da fila. */
+export const MARCA_SUSPENSA_PERDIDOS = 'RODADA ANULADA — SUSPENSA: o card foi pra Perdidos';
+export async function suspenderDePerdidos(db: Db, accountId: string): Promise<number> {
+  const detalhe = `${MARCA_SUSPENSA_PERDIDOS} (a extensão para tudo deste cliente). Se ele voltar, peça de novo na tela. `;
+  const rows = await db.$queryRaw<{ leadId: string; bank: string; kind: string }[]>`
+    UPDATE "CreditAnalysis" ca SET status = 'FAILED', "finishedAt" = now(), "updatedAt" = now(), detail = ${detalhe}::text || left(coalesce(ca.detail, ''), 300)
+      FROM "Lead" l
+     WHERE ca."leadId" = l.id AND ca."accountId" = ${accountId} AND l.status = 'LOST' AND ca.status IN ('REQUESTED', 'RUNNING')
+       AND NOT (ca."requestedById" IS NOT NULL AND ca."requestedAt" > COALESCE(l."stageEnteredAt", '-infinity'::timestamp))
+    RETURNING ca."leadId", ca.bank, ca.kind`;
+  const porLead = new Map<string, string[]>();
+  for (const r of rows) porLead.set(r.leadId, [...(porLead.get(r.leadId) || []), `${BANK_LABEL[r.bank] || r.bank} (${r.kind === 'CHECK' ? 'conferência' : 'rodada'})`]);
+  for (const [leadId, itens] of porLead) {
+    await db.note.create({ data: { leadId, type: 'COMMENT', content: `⏹️ Card em Perdidos: a extensão parou o que fazia deste cliente — ${[...new Set(itens)].join(', ')}. Se ele voltar, peça de novo na Análise de Crédito.` } }).catch(() => {});
+  }
+  return rows.length;
+}
+
 export async function claimQueue(db: Db, p: { accountId: string; bank: string; limit?: number; caps?: string[] }) {
   if (!EXT_BANK_KEYS.includes(p.bank)) return [];
   lastPollAt.set(`${p.accountId}:${p.bank}`, Date.now());
   const canCheck = !!p.caps?.includes('check');
   // Em PAUSA GERAL só sai da fila o que uma pessoa pediu (requestedById): reconferências e pedidos automáticos ficam parados.
   await expireStuck(db, { accountId: p.accountId }); // execução parada não segura a fila: aqui (e não só ao abrir a tela) é o que a destrava
+  await suspenderDePerdidos(db, p.accountId).catch((e) => console.warn('[Análise] suspender Perdidos:', e?.message));
   const liberado = !!(await liberadoAte(db, p.accountId));
   if (foraDoHorario() && !liberado) return []; // extensões paradas fora de 07h–22h: a fila espera (inclusive o que uma pessoa pediu) — salvo liberação manual
   const paused = !!(await db.creditAutoSetting.findUnique({ where: { accountId: p.accountId }, select: { paused: true } }))?.paused;
@@ -1370,7 +1391,7 @@ export async function reportAnalysis(db: Db, p: { accountId: string; requestId?:
   }
   // Rodada CANCELADA pela pausa do cliente (setLeadAutoPause): a extensão ainda manda passo/falha da execução que está sendo derrubada — ignora e manda ela parar (`cancelled`).
   // Resultado de verdade (aprovado/reprovado) e "enviada" (a proposta chegou a ser enviada antes do corte) ainda valem.
-  if (row.status === 'FAILED' && /pausada pelo usu[aá]rio/i.test(row.detail || '') && !['APPROVED', 'CONDITIONAL', 'REJECTED', 'SENT'].includes(p.status)) return Object.assign(row, { cancelled: true }) as typeof row;
+  if (row.status === 'FAILED' && /pausada pelo usu[aá]rio|SUSPENSA: o card foi pra Perdidos/i.test(row.detail || '') && !['APPROVED', 'CONDITIONAL', 'REJECTED', 'SENT'].includes(p.status)) return Object.assign(row, { cancelled: true }) as typeof row;
   // Relato atrasado (ex.: um "passo" que chegou depois do resultado) não pode desfazer um resultado final.
   if (FINAL.has(row.status) && !FINAL.has(p.status)) return row;
   // Aprovado "condicionado" (Inter pede documentos; Santander "Aprovado Condicional") é um status próprio: aprovou, mas falta algo.

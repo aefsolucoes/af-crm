@@ -330,7 +330,7 @@ const horaBrasilia = () => new Date(Date.now() - 3 * 3600_000).getUTCHours();
 export async function claimLaudo(accountId: string): Promise<LaudoJob | null> {
   const h = horaBrasilia();
   if (h < 7 || h >= 22) return null;
-  const rows = await prisma.$queryRaw<{ id: string; name: string; customFields: any }[]>`SELECT id, name, "customFields" FROM "Lead" WHERE "accountId" = ${accountId} AND archived = false AND "customFields"->>'_laudoStatus' IN ('REQUESTED', 'RUNNING') ORDER BY ("customFields"->>'_laudoRequestedAt') ASC LIMIT 5`;
+  const rows = await prisma.$queryRaw<{ id: string; name: string; customFields: any }[]>`SELECT id, name, "customFields" FROM "Lead" WHERE "accountId" = ${accountId} AND archived = false AND status <> 'LOST' AND "customFields"->>'_laudoStatus' IN ('REQUESTED', 'RUNNING') ORDER BY ("customFields"->>'_laudoRequestedAt') ASC LIMIT 5`;
   for (const r of rows) {
     const cf = (r.customFields || {}) as Record<string, any>;
     if (cf._laudoStatus === 'RUNNING') {
@@ -454,7 +454,7 @@ export async function requestSeguir(accountId: string, leadId: string, userId: s
 export async function claimSeguir(accountId: string): Promise<SeguirJob | null> {
   const h = horaBrasilia();
   if (h < 7 || h >= 22) return null;
-  const rows = await prisma.$queryRaw<{ id: string; name: string; customFields: any }[]>`SELECT id, name, "customFields" FROM "Lead" WHERE "accountId" = ${accountId} AND archived = false AND "customFields"->>'_seguirStatus' IN ('REQUESTED','RUNNING') ORDER BY "updatedAt" ASC LIMIT 5`;
+  const rows = await prisma.$queryRaw<{ id: string; name: string; customFields: any }[]>`SELECT id, name, "customFields" FROM "Lead" WHERE "accountId" = ${accountId} AND archived = false AND status <> 'LOST' AND "customFields"->>'_seguirStatus' IN ('REQUESTED','RUNNING') ORDER BY "updatedAt" ASC LIMIT 5`;
   for (const r of rows) {
     const cf = (r.customFields || {}) as Record<string, any>;
     if (cf._seguirStatus === 'RUNNING') {

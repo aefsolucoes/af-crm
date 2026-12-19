@@ -438,7 +438,7 @@ async function lembrarComprovante(io?: Io): Promise<void> {
 export async function proximaVistoriaCaixa(accountId: string): Promise<any | null> {
   const agora = new Date().toISOString();
   const rows = await prisma.$queryRaw<{ id: string }[]>`
-    SELECT id FROM "Lead" WHERE "accountId" = ${accountId} AND (
+    SELECT id FROM "Lead" WHERE "accountId" = ${accountId} AND status <> 'LOST' AND ( -- card em Perdidos: a extensão não faz nada dele (Fabio 19/12)
         "customFields"->'_vistoriaCaixa'->>'status' IN ('FILA','ENVIAR','DOCUMENTOS','TAXA','BOLETO','IMOVEL')
         OR ("customFields"->'_vistoriaCaixa'->>'status' = 'PAGO' AND COALESCE("customFields"->'_vistoriaCaixa'->>'proximaEm', '') <= ${agora}))
      ORDER BY ("customFields"->'_vistoriaCaixa'->>'status' <> 'FILA') DESC, "updatedAt" ASC LIMIT 1`;

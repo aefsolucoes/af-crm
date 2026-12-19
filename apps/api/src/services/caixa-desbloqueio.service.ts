@@ -49,7 +49,7 @@ export async function pedirDesbloqueio(accountId: string, leadId: string, por: s
 /** Próximo desbloqueio pra extensão (um por vez). */
 export async function proximoDesbloqueio(accountId: string): Promise<any | null> {
   const ids = await prisma.$queryRaw<{ id: string }[]>`
-    SELECT id FROM "Lead" WHERE "accountId" = ${accountId} AND archived = false
+    SELECT id FROM "Lead" WHERE "accountId" = ${accountId} AND archived = false AND status <> 'LOST' -- card em Perdidos: a extensão não faz nada dele (Fabio 19/12)
       AND "customFields"->'_caixaDesbloqueio'->>'status' IN ('FILA', 'RODANDO')
     ORDER BY "customFields"->'_caixaDesbloqueio'->>'pedidoEm' ASC LIMIT 5`;
   for (const { id } of ids) {

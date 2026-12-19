@@ -196,7 +196,9 @@ export async function claimSimulationDocs(db: Db, p: { accountId: string; extBan
   await expireStuck(db, p.accountId);
   const insts = Object.entries(SIM_INSTITUTIONS).filter(([, v]) => v.extBank === p.extBank).map(([k]) => k);
   if (!insts.length) return [];
-  const rows = await db.simulationDocRequest.findMany({ where: { accountId: p.accountId, status: 'REQUESTED', institution: { in: insts } }, orderBy: { createdAt: 'asc' }, take: Math.min(p.limit || 2, 5) });
+  // Card em Perdidos (Fabio 19/12): a extensão não faz nada dele.
+  const perdidos = (await db.$queryRaw<{ leadId: string }[]>`SELECT DISTINCT r."leadId" FROM "SimulationDocRequest" r JOIN "Lead" l ON l.id = r."leadId" WHERE r."accountId" = ${p.accountId} AND r.status = 'REQUESTED' AND l.status = 'LOST'`).map((x) => x.leadId);
+  const rows = await db.simulationDocRequest.findMany({ where: { accountId: p.accountId, status: 'REQUESTED', institution: { in: insts }, leadId: { notIn: perdidos } }, orderBy: { createdAt: 'asc' }, take: Math.min(p.limit || 2, 5) });
   const out: Array<{ id: string; leadId: string; leadName: string; institution: string; mode: 'pdf' | 'data'; institutionId: number; proposalNumber: string | null; cpf: string | null }> = [];
   for (const r of rows) {
     const claimed = await db.simulationDocRequest.updateMany({ where: { id: r.id, status: 'REQUESTED' }, data: { status: 'RUNNING', startedAt: new Date() } });
