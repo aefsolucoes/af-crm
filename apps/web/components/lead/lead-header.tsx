@@ -215,7 +215,7 @@ export function LeadHeaderActions({ lead, onStageChange, onArchived, showTags = 
         >
           <FileCheck2 size={icon} /> {compact ? 'Docs' : 'Documentos'}
         </button>
-        {showDocs && <LeadDocsPanel leadId={lead.id} onClose={() => setShowDocs(false)} />}
+        {showDocs && <LeadDocsPanel leadId={lead.id} leadName={lead.name} onClose={() => setShowDocs(false)} />}
         {lead.status !== 'WON' && !lead.archived && (
           <button
             onClick={() => handleStatusChange('WON')}

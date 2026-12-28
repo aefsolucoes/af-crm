@@ -8,6 +8,8 @@ import api from '@/lib/api';
 import { signatureLineHtml } from '@/lib/signature-links';
 import { RecipientInput, emailValido, splitAddresses, uniqAddresses } from './recipient-input';
 import { EmailThread, ThreadMessage } from './email-thread';
+import { PdfToolModal } from '@/components/pdf/pdf-tool';
+import { ArquivoEntrada, base64ParaBlob, blobParaBase64, suportado, tamanhoTexto } from '@/lib/pdf-tools';
 
 // Mesmo limite do servidor (email-inbox.service.ts): cabe no ~25 MB do provedor.
 const MAX_FILES = 30; // anexos por e-mail (Fabio 28/12: 10 era pouco pra mandar a documentação); o limite que vale é o de 15 MB
@@ -167,6 +169,33 @@ export function EmailComposer({
   const [savingDraft, setSavingDraft] = useState(false);
   const [sending, setSending] = useState(false);
   const [files, setFiles] = useState<PickedFile[]>([]);
+  // "Juntar em PDF" (Fabio 28/12): os anexos PDF/foto viram um PDF só, compactado — cabe nos 15 MB e o banco recebe tudo junto.
+  const [pdfJunta, setPdfJunta] = useState<ArquivoEntrada[] | null>(null);
+  const [preparandoPdf, setPreparandoPdf] = useState(false);
+  async function abrirJuntarPdf() {
+    const alvo = files.filter((f) => suportado({ nome: f.name, tipo: f.type }));
+    if (!alvo.length) { toast('Só anexo em PDF ou foto entra no PDF juntado', 'warning'); return; }
+    setPreparandoPdf(true);
+    try {
+      const itens: ArquivoEntrada[] = [];
+      for (const f of alvo) {
+        let blob: Blob | null = null;
+        if (f.dataBase64) blob = base64ParaBlob(f.dataBase64, f.type);
+        else if (f.driveFileId) blob = (await api.get(`/api/email/drive-file/${f.driveFileId}`, { responseType: 'blob' })).data as Blob;
+        else if (f.attachmentId) blob = (await api.get(`/api/messages/attachment/${f.attachmentId}`, { responseType: 'blob' })).data as Blob;
+        if (blob) itens.push({ nome: f.name, tipo: f.type, blob, ref: f });
+      }
+      setPdfJunta(itens);
+    } catch {
+      toast('Não consegui abrir um dos anexos', 'error');
+    } finally { setPreparandoPdf(false); }
+  }
+  async function usarPdfJuntado(r: { nome: string; blob: Blob; refs: unknown[] }) {
+    const usados = new Set(r.refs);
+    const dataBase64 = await blobParaBase64(r.blob);
+    setFiles((prev) => [...prev.filter((f) => !usados.has(f)), { name: r.nome, type: 'application/pdf', size: r.blob.size, dataBase64 }]);
+    toast(`${usados.size} anexo${usados.size > 1 ? 's viraram' : ' virou'} 1 PDF de ${tamanhoTexto(r.blob.size)}`, 'success');
+  }
   // "Criar com IA" (Fabio 03/11): a IA lê a conversa inteira do card + os documentos que a pessoa der pra ela LER e preenche Para/Assunto/Texto.
   // Com texto já escrito, o resultado vem como sugestão (a pessoa revisa e clica "Usar").
   const [suggestion, setSuggestion] = useState<string | null>(null);
@@ -556,6 +585,7 @@ export function EmailComposer({
         </p>
         {replyToId && <EmailThread messages={thread} loading={threadLoading} />}
         <input ref={fileInput} type="file" multiple className="hidden" onChange={(e) => { addFiles(e.target.files); e.target.value = ''; }} />
+        {pdfJunta && <PdfToolModal leadId={leadId} inicial={pdfJunta} aoUsar={usarPdfJuntado} rotuloUsar="Usar no e-mail (troca os anexos)" onClose={() => setPdfJunta(null)} />}
         <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
           <button
             onClick={() => fileInput.current?.click()}
@@ -583,6 +613,16 @@ export function EmailComposer({
           >
             <FolderOpen size={14} /> <span className="hidden sm:inline">Do Drive do cliente</span>
           </button>
+          {files.some((f) => suportado({ nome: f.name, tipo: f.type })) && (
+            <button
+              onClick={abrirJuntarPdf}
+              disabled={sending || preparandoPdf}
+              title="Junta os anexos em PDF/foto num PDF só e compacta (cabe nos 15 MB)"
+              className="flex items-center gap-1.5 text-sm px-3 py-2 rounded-lg border border-af-border text-slate-600 hover:bg-slate-50 disabled:opacity-50"
+            >
+              {preparandoPdf ? <Loader2 size={14} className="animate-spin" /> : <FileText size={14} />} <span className="hidden sm:inline">Juntar em PDF</span>
+            </button>
+          )}
           <button
             onClick={() => setIaAberta((v) => !v)}
             disabled={sending}

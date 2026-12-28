@@ -437,6 +437,30 @@ router.get('/lead-drive-files', async (req: AuthRequest, res: Response) => {
   }
 });
 
+// "Juntar e compactar PDF" (Fabio 28/12): o PDF montado no navegador vai pra pasta do cliente no Drive (raiz da pasta). Arquivo subido pelo CRM
+// (appProperties afcrm) — o vigia de "arquivos de fora" não relê.
+router.post('/lead-drive-upload', async (req: AuthRequest, res: Response) => {
+  try {
+    const leadId = String(req.body?.leadId || '');
+    const lead = leadId ? await prisma.lead.findFirst({ where: { id: leadId, accountId: req.user!.accountId }, select: { id: true, name: true, customFields: true } }) : null;
+    if (!lead) return res.status(404).json({ error: 'Cliente não encontrado' });
+    const data = Buffer.from(String(req.body?.dataBase64 || ''), 'base64');
+    if (data.length < 8 || data.subarray(0, 5).toString('latin1') !== '%PDF-') return res.status(400).json({ error: 'O arquivo não é um PDF' });
+    const nome = (String(req.body?.nome || 'DOCUMENTOS').replace(/[\\/:*?"<>|]+/g, ' ').replace(/\s+/g, ' ').trim().replace(/\.pdf$/i, '') || 'DOCUMENTOS').slice(0, 120) + '.pdf';
+    const { extractFolderId, findFolderByNameUnderRoot, uploadFile } = await import('../services/google.service');
+    const cf = (lead.customFields || {}) as Record<string, any>;
+    let folderId = String(cf.link_pasta_drive || '').trim() ? extractFolderId(String(cf.link_pasta_drive)) : '';
+    if (!folderId) folderId = (await findFolderByNameUnderRoot(req.user!.accountId, String(cf.participante_1 || lead.name || '')).catch(() => null))?.folderId || '';
+    if (!folderId) return res.status(400).json({ error: 'O cliente ainda não tem pasta no Drive' });
+    const up = await uploadFile(req.user!.accountId, { name: nome, mimeType: 'application/pdf', data, parentId: folderId });
+    const user = await prisma.user.findUnique({ where: { id: req.user!.id }, select: { name: true } });
+    await prisma.note.create({ data: { leadId: lead.id, type: 'COMMENT', userId: req.user!.id, content: `📎 ${user?.name || 'Equipe'} juntou documentos num PDF e salvou na pasta do cliente: ${up.name} (${(data.length / 1024 / 1024).toFixed(1).replace('.', ',')} MB).` } }).catch(() => {});
+    res.json(up);
+  } catch (err) {
+    fail(res, err, 'Não consegui salvar o PDF na pasta do cliente');
+  }
+});
+
 // Miniatura (gerada pelo Drive) e o arquivo inteiro, pra VER o documento antes de anexar (Fabio 27/10: "preciso visualizar o arquivo, nem que seja pequeno").
 router.get('/drive-thumb/:fileId', async (req: AuthRequest, res: Response) => {
   try {

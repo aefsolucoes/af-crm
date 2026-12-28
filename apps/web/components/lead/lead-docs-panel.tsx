@@ -4,7 +4,8 @@ import { Modal } from '@/components/ui/modal';
 import { AttachmentPreviewModal } from '@/components/inbox/message-attachment';
 import api from '@/lib/api';
 import { toast } from '@/components/ui/toast';
-import { RefreshCw, Eye, Pencil, Loader2, CheckCircle2, AlertTriangle, HelpCircle, XCircle, Lock, FileQuestion } from 'lucide-react';
+import { RefreshCw, Eye, Pencil, Loader2, CheckCircle2, AlertTriangle, HelpCircle, XCircle, Lock, FileQuestion, Files } from 'lucide-react';
+import { PdfToolModal } from '@/components/pdf/pdf-tool';
 
 /* Painel de documentos do card (Fabio 03/11: "preciso de um botão para verificar qual documento falta do cliente e a IA também listar quais documentos já foram
  * recebidos e a gente corrigir eles, caso esteja errado"). Abre sem chamar a IA (GET /api/leads/:id/docs-panel): RECEBIDOS = a leitura que a IA guardou de cada arquivo;
@@ -46,7 +47,8 @@ const ehIdentidade = (tipo: string) => /^(RG|CNH)\b/.test(semAcento(tipo.trim())
 const ehDocDoImovel = (tipo: string) => /IMOVEL|MATRICULA|ONUS|IPTU|ESCRITURA|CADASTRO IMOBILIARIO|HABITE|COMPRA E VENDA|INTEIRO TEOR|AVERBACAO|PROMESSA/.test(semAcento(tipo));
 const data = (iso?: string | null) => (iso ? new Date(iso).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : '');
 
-export function LeadDocsPanel({ leadId, onClose }: { leadId: string; onClose: () => void }) {
+export function LeadDocsPanel({ leadId, leadName, onClose }: { leadId: string; leadName?: string | null; onClose: () => void }) {
+  const [juntar, setJuntar] = useState(false); // "Juntar PDF" com a pasta do cliente (Fabio 28/12)
   const [painel, setPainel] = useState<Painel | null>(null);
   const [carregando, setCarregando] = useState(true);
   const [pedindo, setPedindo] = useState(false);
@@ -260,7 +262,7 @@ export function LeadDocsPanel({ leadId, onClose }: { leadId: string; onClose: ()
 
   return (
     <>
-      <Modal open onClose={() => { if (!preview) onClose(); }} title="Documentos do cliente" size="lg">
+      <Modal open onClose={() => { if (!preview && !juntar) onClose(); }} title="Documentos do cliente" size="lg">
         <datalist id="lead-docs-tipos">{TIPOS.map((t) => <option key={t} value={t} />)}</datalist>
         {carregando && !painel ? (
           <div className="flex items-center justify-center py-10 text-slate-400"><Loader2 size={18} className="animate-spin" /></div>
@@ -272,6 +274,14 @@ export function LeadDocsPanel({ leadId, onClose }: { leadId: string; onClose: ()
               <p className="text-xs text-slate-500">
                 {painel.emAndamento ? 'Conferindo agora — o painel atualiza sozinho.' : conf?.em ? `Última conferência: ${data(conf.em)}${conf.listaUsada ? ` · lista "${conf.listaUsada}"` : ''}` : 'Ainda sem conferência com a lista do banco.'}
               </p>
+              <div className="flex items-center gap-2">
+              <button
+                onClick={() => setJuntar(true)}
+                title="Junta documentos da pasta do cliente (ou do computador) num PDF só, compacta e salva na pasta"
+                className="flex items-center gap-1 text-xs font-medium px-2.5 py-1 border rounded-md bg-white text-slate-600 hover:bg-slate-50 border-af-border"
+              >
+                <Files size={12} /> Juntar PDF
+              </button>
               <button
                 onClick={conferir}
                 disabled={pedindo || painel.emAndamento}
@@ -280,6 +290,7 @@ export function LeadDocsPanel({ leadId, onClose }: { leadId: string; onClose: ()
               >
                 {pedindo || painel.emAndamento ? <Loader2 size={12} className="animate-spin" /> : <RefreshCw size={12} />} {conf ? 'Conferir de novo' : 'Conferir agora'}
               </button>
+              </div>
             </div>
 
             <section>
@@ -342,6 +353,7 @@ export function LeadDocsPanel({ leadId, onClose }: { leadId: string; onClose: ()
           </div>
         )}
       </Modal>
+      {juntar && <PdfToolModal leadId={leadId} leadName={leadName} onClose={() => setJuntar(false)} />}
       {preview && (
         <AttachmentPreviewModal url={preview.url} fileName={preview.fileName} isPdf={preview.isPdf} onClose={() => setPreview(null)} onDownload={() => baixar(preview.url, preview.fileName)} />
       )}

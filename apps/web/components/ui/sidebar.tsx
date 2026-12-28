@@ -12,7 +12,7 @@ import { useEmpresa } from '@/lib/empresa';
 import { ANALISE_HREF, lerProdutoEscolhido } from '@/components/credit/produto-switch';
 import {
   LayoutDashboard, Kanban, MessageSquare, CheckSquare, BarChart3, LogOut, Settings,
-  FileText, Zap, UserCog, PanelLeftClose, PanelLeftOpen, Wallet, Upload, X, Sparkles, Phone, Mail, ChevronDown, Megaphone, Landmark, Gauge, Coins, ClipboardList,
+  FileText, Zap, UserCog, PanelLeftClose, PanelLeftOpen, Wallet, Upload, X, Sparkles, Phone, Mail, ChevronDown, Megaphone, Landmark, Gauge, Coins, ClipboardList, Files,
 } from 'lucide-react';
 import { useAuthStore } from '@/store/auth.store';
 import { useSidebarStore } from '@/store/sidebar.store';
@@ -39,6 +39,7 @@ const NAV: NavItem[] = [
   { href: '/chamadas', label: 'Chamadas', icon: Phone, perm: 'inbox_view' },
   { href: '/tarefas', label: 'Tarefas', icon: CheckSquare, perm: 'tasks' },
   { href: '/templates', label: 'Templates', icon: FileText, perm: 'templates' },
+  { href: '/juntar-pdf', label: 'Juntar PDF', icon: Files, perm: 'inbox_view' }, // juntar e compactar PDF (Fabio 28/12)
   { href: '/automacao', label: 'Automações', icon: Zap, perm: 'automations' },
   { href: '/remarketing', label: 'Remarketing', icon: Megaphone, perm: 'automations' },
   { href: '/supervisao', label: 'Supervisão de sexta', icon: ClipboardList, perm: 'settings' },
