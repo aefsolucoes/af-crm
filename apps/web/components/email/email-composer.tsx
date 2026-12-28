@@ -10,7 +10,8 @@ import { RecipientInput, emailValido, splitAddresses, uniqAddresses } from './re
 import { EmailThread, ThreadMessage } from './email-thread';
 
 // Mesmo limite do servidor (email-inbox.service.ts): cabe no ~25 MB do provedor.
-const MAX_FILES = 10;
+const MAX_FILES = 30; // anexos por e-mail (Fabio 28/12: 10 era pouco pra mandar a documentação); o limite que vale é o de 15 MB
+const MAX_IA_DOCS = 10; // documentos que a IA lê no "Criar com IA"
 const MAX_TOTAL_BYTES = 15 * 1024 * 1024;
 
 /** Anexo do computador (dataBase64), da pasta do cliente no Drive (driveFileId) ou da conversa do card (attachmentId) — o servidor baixa os dois últimos na hora de enviar. */
@@ -205,7 +206,7 @@ export function EmailComposer({
     const picked = Array.from(list || []).filter((f) => IA_TIPOS.test(f.type));
     if (list?.length && picked.length < list.length) toast('A IA só lê PDF e imagem — os outros arquivos ficaram de fora', 'warning');
     if (!picked.length) return;
-    if (iaDocs.length + picked.length > MAX_FILES) { toast(`No máximo ${MAX_FILES} documentos pra IA ler`, 'warning'); return; }
+    if (iaDocs.length + picked.length > MAX_IA_DOCS) { toast(`No máximo ${MAX_IA_DOCS} documentos pra IA ler`, 'warning'); return; }
     try {
       const read = await Promise.all(picked.map(async (f) => ({ name: f.name, type: f.type, size: f.size, dataBase64: await readAsBase64(f) })));
       setIaDocs((prev) => [...prev, ...read]);
@@ -274,7 +275,8 @@ export function EmailComposer({
     const destino = conversa.alvo === 'ia' ? iaDocs : files;
     const escolhidos = conversa.files.filter((f) => convSel.includes(f.id) && !destino.some((x) => x.attachmentId === f.id));
     if (!escolhidos.length) { setConversa(null); return; }
-    if (destino.length + escolhidos.length > MAX_FILES) { toast(`No máximo ${MAX_FILES} arquivos`, 'warning'); return; }
+    const max = conversa.alvo === 'ia' ? MAX_IA_DOCS : MAX_FILES;
+    if (destino.length + escolhidos.length > max) { toast(`No máximo ${max} arquivos`, 'warning'); return; }
     const novos = escolhidos.map((f) => ({ name: f.name, type: f.mimeType, size: 0, attachmentId: f.id }));
     if (conversa.alvo === 'ia') setIaDocs((prev) => [...prev, ...novos]); else setFiles((prev) => [...prev, ...novos]);
     setConversa(null);
@@ -284,7 +286,7 @@ export function EmailComposer({
       const novos = drive.files.filter((f) => driveSel.includes(f.id) && !iaDocs.some((x) => x.driveFileId === f.id));
       if (novos.some((f) => !IA_TIPOS.test(f.mimeType))) toast('A IA só lê PDF e imagem — os outros arquivos ficaram de fora', 'warning');
       const ok = novos.filter((f) => IA_TIPOS.test(f.mimeType));
-      if (iaDocs.length + ok.length > MAX_FILES) { toast(`No máximo ${MAX_FILES} documentos pra IA ler`, 'warning'); return; }
+      if (iaDocs.length + ok.length > MAX_IA_DOCS) { toast(`No máximo ${MAX_IA_DOCS} documentos pra IA ler`, 'warning'); return; }
       setIaDocs((prev) => [...prev, ...ok.map((f) => ({ name: f.name, type: f.mimeType, size: f.size || 0, driveFileId: f.id }))]);
       setDrive(null);
       return;

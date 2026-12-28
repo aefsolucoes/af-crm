@@ -38,7 +38,7 @@ const INITIAL_LIMIT = 150;
 const TEXT_LIMIT = 200_000;
 // Anexo no envio: o provedor (Titan) aceita ~25 MB por e-mail já codificado
 // (base64 infla ~33%), então 15 MB de arquivo cabe com folga.
-const MAX_ATTACHMENTS = 10;
+const MAX_ATTACHMENTS = 30; // Fabio 28/12: 10 anexos era pouco pra mandar a documentação; o limite que pesa é o de 15 MB
 const MAX_ATTACHMENT_BYTES = 15 * 1024 * 1024;
 const HTML_LIMIT = 600_000;
 
