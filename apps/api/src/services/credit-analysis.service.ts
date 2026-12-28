@@ -24,6 +24,8 @@ export const BANKS: Record<string, { label: string; instituicao: string }> = {
   INTER: { label: 'Banco Inter', instituicao: 'Inter' },
   CREDITAS: { label: 'Creditas', instituicao: 'Creditas' },
   CREDIMORAR: { label: 'Santander (Credimorar)', instituicao: 'Santander' },
+  // Fabio 28/12: CashMe (Home Equity) — extensão própria que cria a proposta pela API do portal CashMember.
+  CASHME: { label: 'CashMe', instituicao: 'CashMe' },
   // Financiamento Habitacional (Fabio 27/10): uma simulação do Credimorar roda Bradesco, Itaú, Santander e Inter juntos. Fica FORA de BANK_KEYS (telas, cascatas e avisos são do Home Equity).
   CREDIMORAR_FH: { label: 'Financiamento (Credimorar)', instituicao: 'Credimorar' },
   // Fabio 29/10: o Inter do Financiamento roda no NOSSO portal do Inter (extensão do Inter, simulador "Financiamento Imobiliário"), não pelo Credimorar.
@@ -33,6 +35,11 @@ export const BANKS: Record<string, { label: string; instituicao: string }> = {
 };
 /** Bancos do Home Equity. */
 export const BANK_KEYS = ['INTER', 'CREDITAS', 'CREDIMORAR'];
+/** CashMe (Fabio 28/12): banco novo do Home Equity. Por enquanto roda e confere pela aba Análise de Crédito (fila/relato/tela); a rodada automática,
+ *  os avisos ao cliente e o PDF entram depois da 1ª proposta real — por isso fica fora de BANK_KEYS (cascatas, avisos e "rodar de novo"). */
+export const CASHME_BANK = 'CASHME';
+/** Bancos do Home Equity com extensão: os 3 + CashMe. */
+export const HE_EXT_BANKS = [...BANK_KEYS, CASHME_BANK];
 export const FH_BANK = 'CREDIMORAR_FH';
 export const FH_INTER_BANK = 'INTER_FH';
 export const FH_ITAU_BANK = 'ITAU_FH';
@@ -55,7 +62,7 @@ export function manterBancoForaDaRodada(resumo: string, antes: string | null | u
   return (velho ? [...partes, velho] : partes).join(' | ');
 }
 /** O que uma extensão pode pegar/relatar na fila: Home Equity + Financiamento Habitacional. */
-export const EXT_BANK_KEYS = [...BANK_KEYS, ...FH_RUN_BANKS];
+export const EXT_BANK_KEYS = [...HE_EXT_BANKS, ...FH_RUN_BANKS];
 
 /** Status em português que as extensões já usam (recordHistory) → status do CRM. */
 export const EXTENSION_STATUS: Record<string, string> = {
@@ -71,7 +78,7 @@ const RX_CREDITAS_NEGADA_STANDBY = /Processamento e documentos\s*\/\s*(Rejeitad|
 const RX_CREDITAS_REPROVACAO_DE_FATO = /reprovad[oa] (em|no|na|pel[oa]) (cr[eé]dito|an[aá]lise)|im[oó]vel (foi )?(negado|reprovado|recusado)/i;
 const STANDBY_CREDITAS_PREFIXO = '⏸️ STAND-BY (não é reprovação):';
 /** Bancos cuja extensão sabe só CONFERIR uma proposta já enviada (sem criar outra). */
-export const CHECK_BANKS = ['INTER', 'CREDIMORAR', 'CREDITAS', FH_BANK, FH_INTER_BANK, FH_ITAU_BANK];
+export const CHECK_BANKS = ['INTER', 'CREDIMORAR', 'CREDITAS', CASHME_BANK, FH_BANK, FH_INTER_BANK, FH_ITAU_BANK];
 const CREDITAS_MAX_AGE_MS = 60 * 3_600_000; // e desiste de conferir sozinho 60 h depois da 1ª conferência (cobre 2 noites sem leitura)
 const BRT_MS = 3 * 3_600_000; // Brasília = UTC-3 (sem horário de verão)
 const CHECK_MAX_TRIES = 18; // 18 conferências de 10 min = ~3 h; passou disso, fica pra conferir à mão
@@ -1294,6 +1301,7 @@ export function checkGapMin(bank: string, n: number): number {
   if (bank === FH_BANK) return n <= 3 ? 10 : 30; // Financiamento: os 4 bancos levam horas/dias pra analisar
   if ((bank === 'INTER' || bank === 'INTER_FH' || bank === 'ITAU_FH' || bank === 'CREDITAS') && n <= 3) return 3; // Itaú Imóveis (03/11): a proposta fica horas em análise, como o Inter
   if (bank === 'CREDITAS') return n === 4 ? 10 : n === 5 ? 20 : 30;
+  if (bank === CASHME_BANK) return n <= 2 ? 10 : 30; // CashMe: a pré-análise é da equipe deles (horas; às vezes ligam pro cliente)
   return 10;
 }
 /** Quando a n-ésima conferência pode rodar: o intervalo do banco, mas só dentro de 07h–22h (fora disso espera até as 7h). Pura (testável). */
@@ -1328,7 +1336,7 @@ async function afterReport(db: Db, row: AnalysisRow): Promise<AnalysisRow> {
       const leitura = String(row.detail || '').replace(/^Conferindo[^:]*:\s*(Última leitura:\s*)?/i, '');
       return db.creditAnalysis.update({ where: { id: row.id }, data: { status: 'CHECK', attempt: CHECK_MAX_TRIES, detail: `${leitura} Parei de conferir sozinho (a proposta só anda pelo Portal Parceiros Santander): depois que a equipe seguir com ela, use "Conferir".`.slice(0, 1500) } });
     }
-    const creditas = row.bank === 'CREDITAS' || row.bank === FH_BANK; // Financiamento também leva horas: limite pelo tempo (60 h), como o Creditas
+    const creditas = row.bank === 'CREDITAS' || row.bank === FH_BANK || row.bank === CASHME_BANK; // Financiamento e CashMe também levam horas: limite pelo tempo (60 h), como o Creditas
     const maxTries = CHECK_MAX_TRIES + (creditas ? CREDITAS_EXTRA_TRIES : 0);
     const velho = creditas && Date.now() - row.createdAt.getTime() > CREDITAS_MAX_AGE_MS; // Creditas: o limite é o tempo (60 h), não a contagem
     if (row.attempt < maxTries && !velho) {
@@ -1707,7 +1715,7 @@ export async function updateAnalysis(db: Db, p: { accountId: string; id: string;
  *  Financiamento também (Fabio 14/11, Adriano: a simulação foi rodada no Credimorar à mão em 27/10, antes de o FH existir no CRM — "só insere os dados no card"):
  *  CREDIMORAR_FH com o texto "BANCOS [Bradesco: … | Itaú: … | Santander: … | Inter: …]" monta a lista de bancos do card (`_fhResumo`) como a leitura da extensão, sem abrir o portal. */
 export async function registerManual(db: Db, p: { accountId: string; userId?: string; leadId: string; bank: string; status: string; detail?: string; result?: Record<string, any>; source?: 'MANUAL' | 'PORTAL'; kind?: 'RUN' | 'CHECK' }) {
-  if (!BANK_KEYS.includes(p.bank) && !FH_RUN_BANKS.includes(p.bank)) throw new Error('banco desconhecido');
+  if (!EXT_BANK_KEYS.includes(p.bank)) throw new Error('banco desconhecido'); // HE (+ CashMe) e FH
   if (!ALL_STATUS.has(p.status)) throw new Error('status inválido');
   const lead = await db.lead.findFirst({ where: { id: p.leadId, accountId: p.accountId }, select: { id: true } });
   if (!lead) throw new Error('card não encontrado');
@@ -2302,7 +2310,7 @@ export function touchExtension(accountId: string, bank: string, extId?: string |
 export function extensionStatus(accountId: string): Record<string, { lastSeenAt: string | null; online: boolean; extId: string | null; loginNeeded: boolean }> {
   const out: Record<string, { lastSeenAt: string | null; online: boolean; extId: string | null; loginNeeded: boolean }> = {};
   // ITAU_FH: extensão PRÓPRIA do Itaú Imóveis (Fabio 03/11) — consulta a fila com bank=ITAU_FH, então o sinal dela é a chave ITAU_FH (as do Financiamento no Credimorar/Inter usam o sinal das extensões deles).
-  for (const bank of [...BANK_KEYS, FH_ITAU_BANK]) {
+  for (const bank of [...HE_EXT_BANKS, FH_ITAU_BANK]) {
     const seen = lastSeen.get(`${accountId}:${bank}`);
     out[bank] = { lastSeenAt: seen ? new Date(seen.at).toISOString() : null, online: !!seen && Date.now() - seen.at < 3 * 60 * 1000, extId: seen?.extId || null, loginNeeded: loginNeeded.has(`${accountId}:${bank}`) };
   }
@@ -2319,7 +2327,7 @@ export async function extensionsLive(db: Db, accountId: string, produto: 'HE' | 
   const ext: Record<string, { online: boolean; loginNeeded: boolean; lastSeenAt: any }> = produto === 'FH'
     ? { CREDIMORAR_FH: ext0.CREDIMORAR, INTER_FH: ext0.INTER, ITAU_FH: ext0.ITAU_FH, CAIXA_FH: semExt, BRB_FH: semExt }
     : ext0 as any;
-  const bancosDoPainel = produto === 'FH' ? [FH_BANK, 'INTER_FH', 'ITAU_FH', 'CAIXA_FH', 'BRB_FH'] : BANK_KEYS;
+  const bancosDoPainel = produto === 'FH' ? [FH_BANK, 'INTER_FH', 'ITAU_FH', 'CAIXA_FH', 'BRB_FH'] : HE_EXT_BANKS;
   const out: any[] = [];
   const agora = new Date();
   const passoDe = (steps: unknown) => {
@@ -2365,7 +2373,7 @@ export async function extensionsLive(db: Db, accountId: string, produto: 'HE' | 
 const loginNeeded = new Map<string, number>(); // `${accountId}:${bank}` → início do episódio
 const lastLoginAlert = new Map<string, number>();
 const LOGIN_ALERT_GAP_MS = 45 * 60_000;
-const BANK_LABEL: Record<string, string> = { INTER: 'Inter', CREDITAS: 'Creditas', CREDIMORAR: 'Santander (Credimorar)', ITAU_FH: 'Itaú (Plataforma Itaú Imóveis)' };
+const BANK_LABEL: Record<string, string> = { INTER: 'Inter', CREDITAS: 'Creditas', CASHME: 'CashMe', CREDIMORAR: 'Santander (Credimorar)', ITAU_FH: 'Itaú (Plataforma Itaú Imóveis)' };
 export const loginNeededFor = (accountId: string, bank: string) => loginNeeded.has(`${accountId}:${bank}`);
 /** Liga/desliga o estado "preciso de login" do banco. Devolve true quando um episódio NOVO começou. */
 export function setLoginNeeded(accountId: string, bank: string, needed: boolean): boolean {

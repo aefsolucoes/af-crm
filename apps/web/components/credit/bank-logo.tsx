@@ -4,8 +4,8 @@ import type { Bank } from './shared';
 
 /** Logo do banco. Se existir a imagem oficial em `public/banks/` ela é usada; senão, um emblema desenhado na cor do banco (não é a marca oficial). */
 // Creditas: o SÍMBOLO oficial (creditas-simbolo.svg — o mesmo do selo do card do Kanban e do simulador do site). Antes procurava um creditas.png que não existe e caía sempre no "c" desenhado (Fabio 12/11).
-const FILE: Record<Bank, string> = { CREDIMORAR: 'santander.png', CREDITAS: 'creditas-simbolo.svg', INTER: 'inter.png' };
-const NOME: Record<Bank, string> = { CREDIMORAR: 'santander', CREDITAS: 'creditas', INTER: 'inter' };
+const FILE: Record<Bank, string> = { CREDIMORAR: 'santander.png', CREDITAS: 'creditas-simbolo.svg', INTER: 'inter.png', CASHME: 'cashme.png' };
+const NOME: Record<Bank, string> = { CREDIMORAR: 'santander', CREDITAS: 'creditas', INTER: 'inter', CASHME: 'cashme' };
 
 export function BankLogo({ bank, size = 40 }: { bank: Bank; size?: number }) {
   const [semImagem, setSemImagem] = useState(false);
@@ -32,6 +32,15 @@ export function BankLogo({ bank, size = 40 }: { bank: Bank; size?: number }) {
       <svg {...base} viewBox="0 0 40 40" role="img" aria-label="Inter">
         <rect width="40" height="40" rx="9" fill="#FF7A00" />
         <text x="20" y="25" textAnchor="middle" fontFamily="Arial, Helvetica, sans-serif" fontWeight="700" fontSize="13" fill="#fff">inter</text>
+      </svg>
+    );
+  }
+  if (bank === 'CASHME') {
+    // CashMe: quadrado arredondado escuro com "cm" (emblema; sem a marca oficial)
+    return (
+      <svg {...base} viewBox="0 0 40 40" role="img" aria-label="CashMe">
+        <rect width="40" height="40" rx="9" fill="#1E293B" />
+        <text x="20" y="26" textAnchor="middle" fontFamily="Arial, Helvetica, sans-serif" fontWeight="700" fontSize="15" fill="#fff">cm</text>
       </svg>
     );
   }

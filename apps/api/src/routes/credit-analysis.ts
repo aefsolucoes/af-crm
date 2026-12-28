@@ -11,7 +11,7 @@ import { pedirBuscaPortal, claimBuscas, resultadoBusca, escolherDoPortal } from 
 import { claimEnviosPortal, pedirEnvioPortal, resultadoEnvioPortal, estadoSantanderManual } from '../services/santander-manual.service';
 import { requestSimulationDocs, claimSimulationDocs, finishSimulationDoc, finishInterDoc, finishCreditasDoc, finishItauDoc, failSimulationDoc, listSimulationDocs, parseInstitutions, FALHA_LOGIN, bancoDoLogin } from '../services/simulation-doc.service';
 import {
-  BANK_KEYS, EXT_BANK_KEYS, FH_BANK, FH_RUN_BANKS, FH_ITAU_BANK, fhBoard, EXTENSION_STATUS, foraDoHorario, liberadoAte, setLoginNeeded, alertLoginNeeded, holdRunForLogin, extensionsLive, board, createRequests, claimQueue, reportAnalysis, updateAnalysis,
+  BANK_KEYS, HE_EXT_BANKS, EXT_BANK_KEYS, FH_BANK, FH_RUN_BANKS, FH_ITAU_BANK, fhBoard, EXTENSION_STATUS, foraDoHorario, liberadoAte, setLoginNeeded, alertLoginNeeded, holdRunForLogin, extensionsLive, board, createRequests, claimQueue, reportAnalysis, updateAnalysis,
   registerManual, chooseAnalysis, trocarOpcaoCreditas, touchExtension, extensionStatus, leadAnalyses, getOverride, setOverrides, creditMetrics, acquireLock, releaseLock, renewLock, releaseOrphans,
 } from '../services/credit-analysis.service';
 
@@ -379,7 +379,7 @@ router.get('/live', async (req: AuthRequest, res: Response) => {
 // Dispara a análise de vários clientes em vários bancos (a extensão busca na fila).
 router.post('/requests', async (req: AuthRequest, res: Response) => {
   const leadIds = Array.isArray(req.body?.leadIds) ? (req.body.leadIds as unknown[]).filter((v): v is string => typeof v === 'string') : [];
-  const banks = Array.isArray(req.body?.banks) ? (req.body.banks as unknown[]).filter((v): v is string => typeof v === 'string' && BANK_KEYS.includes(v)) : [];
+  const banks = Array.isArray(req.body?.banks) ? (req.body.banks as unknown[]).filter((v): v is string => typeof v === 'string' && HE_EXT_BANKS.includes(v)) : []; // + CashMe (28/12)
   if (!leadIds.length) return res.status(400).json({ error: 'Escolha pelo menos um cliente' });
   if (!banks.length) return res.status(400).json({ error: 'Escolha pelo menos um banco' });
   try {

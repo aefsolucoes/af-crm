@@ -7,11 +7,12 @@ import { formatCurrency } from '@/lib/utils';
 
 /* Pedaços compartilhados entre a aba Análise de Crédito e o bloco de análises dentro do card. */
 
-export type Bank = 'CREDIMORAR' | 'CREDITAS' | 'INTER';
+export type Bank = 'CREDIMORAR' | 'CREDITAS' | 'INTER' | 'CASHME';
 export const BANKS: { key: Bank; label: string; short: string }[] = [
   { key: 'CREDIMORAR', label: 'Santander', short: 'Santander' }, // sem "Credimorar" na tela (Fabio 17/11)
   { key: 'CREDITAS', label: 'Creditas', short: 'Creditas' },
   { key: 'INTER', label: 'Banco Inter', short: 'Inter' },
+  { key: 'CASHME', label: 'CashMe', short: 'CashMe' }, // Fabio 28/12: banco novo do Home Equity (extensão própria)
 ];
 
 export const STATUS: Record<string, { label: string; cls: string }> = {

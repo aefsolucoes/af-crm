@@ -255,7 +255,7 @@ export default function AnaliseCreditoPage() {
 
   // Inverte titular e 2º participante nos 3 bancos (vale na próxima análise).
   async function toggleInvert(l: BoardLead) {
-    const inverted = BANKS.every((b) => l.overrides?.[b.key]?.inverter);
+    const inverted = BANKS.filter((b) => b.key !== 'CASHME').every((b) => l.overrides?.[b.key]?.inverter);
     try {
       await api.put('/api/credit-analysis/overrides', { leadId: l.id, banks: BANKS.map((b) => b.key), data: { inverter: !inverted }, merge: true });
       toast(inverted ? 'Participantes voltaram ao normal' : `Participantes invertidos: ${l.card.name2} passa a ser o titular`, 'success');
@@ -511,14 +511,14 @@ export default function AnaliseCreditoPage() {
                               <button onClick={() => toggleClientPause(l)} title={l.autoPaused ? 'Voltar o automático (e a IA, se estava ligada) pra este cliente' : 'STOP TOTAL só deste cliente: derruba as rodadas em andamento e para tudo, inclusive a IA'} className={`flex items-center gap-1 text-xs px-2.5 py-1 rounded-lg border ${l.autoPaused ? 'border-emerald-300 text-emerald-700 hover:bg-emerald-50' : BANKS.some((b) => ['REQUESTED', 'RUNNING'].includes(l.latest[b.key]?.status || '')) ? 'border-red-600 bg-red-600 text-white font-semibold hover:opacity-90' : 'border-red-300 text-red-600 hover:bg-red-50'}`}>
                                 {l.autoPaused ? <><Play size={11} /> Retomar</> : <><Square size={11} className="fill-current" /> STOP</>}
                               </button>
-                              {(['INTER', 'CREDITAS', 'CREDIMORAR'] as Bank[]).filter((bk) => emAnalise(l.latest[bk])).map((bk) => (
+                              {(['INTER', 'CREDITAS', 'CREDIMORAR', 'CASHME'] as Bank[]).filter((bk) => emAnalise(l.latest[bk])).map((bk) => (
                                 <button key={`ra-${bk}`} onClick={() => conferirAgora(l, bk)} title={`A extensão lê AGORA o resultado da proposta no ${BANKS.find((b) => b.key === bk)?.short} (sem criar proposta nova)`} className="flex items-center gap-1 text-xs px-2.5 py-1 rounded-lg border border-indigo-300 text-indigo-700 hover:bg-indigo-50"><RefreshCw size={11} /> Conferir resultado {BANKS.find((b) => b.key === bk)?.short}</button>
                               ))}
-                              {(['INTER', 'CREDITAS', 'CREDIMORAR'] as Bank[]).filter((bk) => l.latest[bk] && !['REQUESTED', 'RUNNING'].includes(l.latest[bk]!.status) && !emAnalise(l.latest[bk])).map((bk) => (
+                              {(['INTER', 'CREDITAS', 'CREDIMORAR', 'CASHME'] as Bank[]).filter((bk) => l.latest[bk] && !['REQUESTED', 'RUNNING'].includes(l.latest[bk]!.status) && !emAnalise(l.latest[bk])).map((bk) => (
                                 <button key={bk} onClick={() => checkBank(l, bk)} title={`Ler o resultado no portal do ${BANKS.find((b) => b.key === bk)?.short} sem criar proposta nova`} className="flex items-center gap-1 text-xs px-2.5 py-1 rounded-lg border border-af-border text-slate-600 hover:bg-slate-50"><RefreshCw size={11} /> Conferir {BANKS.find((b) => b.key === bk)?.short}</button>
                               ))}
                               {(() => {
-                                const inverted = BANKS.every((b) => l.overrides?.[b.key]?.inverter);
+                                const inverted = BANKS.filter((b) => b.key !== 'CASHME').every((b) => l.overrides?.[b.key]?.inverter);
                                 return l.card?.name2 ? (
                                   <button onClick={() => toggleInvert(l)} title={inverted ? 'Voltar ao titular original' : `${l.card.name2} passa a ser o titular na análise`} className={`flex items-center gap-1 text-xs px-2.5 py-1 rounded-lg border ${inverted ? 'border-amber-300 bg-amber-50 text-amber-700' : 'border-af-border text-slate-600 hover:bg-slate-50'}`}>
                                     <ArrowLeftRight size={11} /> {inverted ? 'Invertido' : 'Inverter'}

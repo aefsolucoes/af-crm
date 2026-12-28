@@ -139,7 +139,8 @@ export function AdjustModal({ lead, onClose, onSaved, onRunAgain }: {
     });
     return out;
   };
-  const banksOf = (s: Scope): Bank[] => (s === 'ALL' ? BANKS.map((b) => b.key) : [s]);
+  // "Todos os bancos" = os 3 de sempre; a CashMe (28/12) só entra escolhida à parte até a 1ª proposta real passar (aí vira rodada automática).
+  const banksOf = (s: Scope): Bank[] => (s === 'ALL' ? BANKS.map((b) => b.key).filter((k) => k !== 'CASHME') : [s]);
 
   function pickScope(s: Scope) {
     setScope(s);
